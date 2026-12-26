@@ -88,6 +88,12 @@ to while reproducing a problem, then off again.
   off turns its OpenRGB detector off as well. Its SDK port is open to this PC only.
   OpenRGB devices get every other Chroma frame, about 14 writes a second, because OpenRGB's
   hardware writes are slow and cost it real CPU time; effects look the same.
+- PlayStation controllers are left alone unless you turn on **Light PlayStation controllers**
+  on the OpenRGB card. Over Bluetooth, setting a DualSense's color changes how it reports its
+  buttons and sticks, and apps that read it as a standard controller stop getting input until
+  it is turned off and on again. When it is on, the player lights are lit along with the
+  lightbar: OpenRGB sets them in every write, and the controller does not report its player
+  number, so a game's own player indicator cannot be shown.
 - Synapse sends nothing while the PC is locked or asleep, and Armoury Crate takes the ASUS
   lights back meanwhile. When Chroma resumes, ChromaBridge reconnects to Aura to get them
   back, so ASUS lights rejoin a few seconds after the others.

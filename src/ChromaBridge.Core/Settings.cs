@@ -49,6 +49,12 @@ public sealed class ProviderSettings
     public List<string> ExcludedDevices { get; set; } = [];
 
     /// <summary>
+    /// Light PlayStation controllers through OpenRGB. Off by default, because over Bluetooth it
+    /// stops their buttons and sticks from working in some programs; see <see cref="PlayStationControllers"/>.
+    /// </summary>
+    public bool LightPlayStationControllers { get; set; }
+
+    /// <summary>
     /// Vendor names whose devices this provider must leave alone because another provider
     /// drives them. Filled in by the service, not by the user.
     /// </summary>
@@ -87,13 +93,17 @@ public sealed class ProviderSettings
         Saturation = Saturation,
         Brightness = Brightness,
         ExcludedDevices = [.. ExcludedDevices],
+        LightPlayStationControllers = LightPlayStationControllers,
         SkipVendors = [.. SkipVendors],
         Mappings = new Dictionary<string, ZoneMapping>(Mappings)
     };
 
-    /// <summary>True when which devices are driven differs: excluded devices or skipped vendors.</summary>
+    /// <summary>True when which devices are driven differs: excluded devices, PlayStation controllers or skipped vendors.</summary>
     public bool ExclusionsDiffer(ProviderSettings other)
     {
+        if (LightPlayStationControllers != other.LightPlayStationControllers)
+            return true;
+
         var mine = new HashSet<string>(ExcludedDevices.Select(x => x.Trim()), StringComparer.OrdinalIgnoreCase);
 
         if (!mine.SetEquals(other.ExcludedDevices.Select(x => x.Trim())))

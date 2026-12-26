@@ -23,8 +23,14 @@ public sealed class OpenRgbProvider : ILightingProvider
 
     private OpenRgbClient? _client;
     private IReadOnlyList<string> _skipVendors = [];
+    private bool _lightPlayStation;
+    private bool _loggedPlayStationSkip;
 
-    public void Configure(ProviderSettings settings) => _skipVendors = [.. settings.SkipVendors];
+    public void Configure(ProviderSettings settings)
+    {
+        _skipVendors = [.. settings.SkipVendors];
+        _lightPlayStation = settings.LightPlayStationControllers;
+    }
 
     public IReadOnlyList<ILightingDevice> Connect(Action<string> report, CancellationToken cancellationToken)
     {
@@ -99,11 +105,31 @@ public sealed class OpenRgbProvider : ILightingProvider
                     continue;
                 }
 
+                var isPlayStation = PlayStationControllers.Matches(controller.Type, controller.Vendor);
+
+                // Normally its detector is off and it is not listed, but an OpenRGB the user
+                // runs themselves has its own settings
+                if (isPlayStation && !_lightPlayStation)
+                {
+                    // Connect retries every few seconds while nothing else is listed
+                    if (!_loggedPlayStationSkip)
+                        Log.Info($"Skipped \"{name}\": lighting PlayStation controllers is off");
+
+                    _loggedPlayStationSkip = true;
+                    continue;
+                }
+
+                // A DualSense lists its lightbar, then five player lights, which are only on or
+                // off. OpenRGB sets all six in every write and the controller does not report
+                // which player it is, so a game's indicator cannot be kept. They go on and off
+                // with the lightbar instead.
+                var driven = isPlayStation ? 1 : controller.LedCount;
+
                 client.SetCustomMode(controller.Index);
 
-                Log.Info($"Device \"{name}\": vendor \"{controller.Vendor}\", {controller.LedCount} light(s)");
+                Log.Info($"Device \"{name}\": vendor \"{controller.Vendor}\", {driven} light(s)");
 
-                devices.Add(new OpenRgbDevice(client, controller.Index, name, controller.LedCount));
+                devices.Add(new OpenRgbDevice(client, controller.Index, name, driven, controller.LedCount));
             }
         }
 
@@ -111,7 +137,9 @@ public sealed class OpenRgbProvider : ILightingProvider
     }
 }
 
-internal sealed class OpenRgbDevice(OpenRgbClient client, int index, string name, int lightCount) : ILightingDevice
+/// <param name="lightCount">How many lights follow Chroma, from the first.</param>
+/// <param name="ledCount">How many OpenRGB lists. It is sent all of them; the rest repeat the last color.</param>
+internal sealed class OpenRgbDevice(OpenRgbClient client, int index, string name, int lightCount, int ledCount) : ILightingDevice
 {
     /// <summary>
     /// The shortest gap between two writes. OpenRGB writes to hardware over slow buses
@@ -123,6 +151,7 @@ internal sealed class OpenRgbDevice(OpenRgbClient client, int index, string name
     public static readonly TimeSpan MinWriteInterval = TimeSpan.FromMilliseconds(45);
 
     private readonly Rgb[] _last = new Rgb[lightCount];
+    private readonly Rgb[] _leds = new Rgb[ledCount];
     private bool _written;
     private long _lastWrite;
 
@@ -147,7 +176,9 @@ internal sealed class OpenRgbDevice(OpenRgbClient client, int index, string name
         if (_written && Stopwatch.GetElapsedTime(_lastWrite, now) < MinWriteInterval)
             return;
 
-        client.UpdateLeds(index, colors);
+        colors.CopyTo(_leds);
+        _leds.AsSpan(colors.Length).Fill(colors[^1]);
+        client.UpdateLeds(index, _leds);
 
         colors.CopyTo(_last);
         _written = true;

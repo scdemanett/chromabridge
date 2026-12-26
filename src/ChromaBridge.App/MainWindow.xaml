@@ -219,7 +219,7 @@
                                                         <ColumnDefinition Width="176" />
                                                         <ColumnDefinition Width="152" />
                                                     </Grid.ColumnDefinitions>
-                                                    <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding IsDriven}" Content="{Binding Name}" ToolTip="Turn off to leave this device alone. An OpenRGB device's detector is turned off as well, so OpenRGB does not touch it either." />
+                                                    <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding IsDriven}" IsEnabled="{Binding CanSwitch}" Content="{Binding Name}" ToolTip="Turn off to leave this device alone. An OpenRGB device's detector is turned off as well, so OpenRGB does not touch it either." />
                                                     <TextBlock Grid.Column="1" Text="{Binding LightsText}" Style="{StaticResource Secondary}" VerticalAlignment="Center" Margin="12,0" />
                                                     <ComboBox Grid.Column="2" ItemsSource="{Binding MappingOptions}" DisplayMemberPath="DisplayName" SelectedValuePath="Mapping"
                                                               SelectedValue="{Binding Mapping}" IsEnabled="{Binding IsDriven}" VerticalAlignment="Center"
@@ -229,6 +229,14 @@
                                             </DataTemplate>
                                         </ItemsControl.ItemTemplate>
                                     </ItemsControl>
+                                </StackPanel>
+
+                                <!-- PlayStation controllers: always here, since OpenRGB does not list them while this is off -->
+                                <StackPanel Visibility="{Binding HasPlayStationSwitch, Converter={StaticResource BoolToVisibility}}" Margin="0,12,0,0">
+                                    <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding LightPlayStation}" Content="Light PlayStation controllers"
+                                              ToolTip="Lets OpenRGB open DualSense and DualShock 4 controllers. A controller switched off under Devices stays off." />
+                                    <TextBlock Style="{StaticResource Secondary}" TextWrapping="Wrap" Margin="0,2,0,0"
+                                               Text="Over Bluetooth, this can stop the buttons and sticks working in some apps. Wired or wireless, it can interrupt rumble and trigger effects in games. After turning it off, turn the controller off and on again." />
                                 </StackPanel>
 
                                 <!-- Color -->

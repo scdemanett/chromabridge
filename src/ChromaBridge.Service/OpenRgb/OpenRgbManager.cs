@@ -20,6 +20,7 @@ namespace ChromaBridge.Service.OpenRgb;
 /// - Starts it as the logged-in user without administrator rights, with no window, serving
 ///   its SDK on this PC only.
 /// - Writes its settings so detectors for vendors that ChromaBridge drives natively are off.
+/// - Turns the PlayStation controller detectors off unless the user asked for them.
 /// - Never installs PawnIO, so OpenRGB cannot reach memory or motherboard buses.
 /// - Leaves an OpenRGB the user runs themselves alone: if something already serves the SDK
 ///   port, that one is used and nothing is started.
@@ -47,6 +48,7 @@ internal sealed class OpenRgbManager
     private bool _wanted;
     private string[] _skipVendors = [];
     private string[] _excludedDevices = [];
+    private bool _lightPlayStation;
     private string[] _runningWith = [];
     private Process? _process;
     private TimeSpan _restartDelay = s_initialRestartDelay;
@@ -71,15 +73,16 @@ internal sealed class OpenRgbManager
     }
 
     /// <summary>
-    /// Says whether OpenRGB should be running, which vendors it must leave alone, and which of
-    /// its devices the user has switched off. A switched-off device gets its detector turned
+    /// Says whether OpenRGB should be running, which vendors it must leave alone, which of its
+    /// devices the user has switched off, and whether it may light PlayStation controllers. A switched-off device gets its detector turned
     /// off too, so OpenRGB does not open it at all and whatever else drives it keeps control.
     /// </summary>
-    public void Configure(bool wanted, IEnumerable<string> skipVendors, IEnumerable<string> excludedDevices)
+    public void Configure(bool wanted, IEnumerable<string> skipVendors, IEnumerable<string> excludedDevices, bool lightPlayStation)
     {
         lock (_lock)
         {
             _wanted = wanted;
+            _lightPlayStation = lightPlayStation;
             _skipVendors = [.. skipVendors.Order(StringComparer.OrdinalIgnoreCase)];
             _excludedDevices = [.. excludedDevices.Select(x => x.Trim()).Where(x => x.Length > 0).Order(StringComparer.OrdinalIgnoreCase)];
         }
@@ -121,18 +124,19 @@ internal sealed class OpenRgbManager
 
     private void Reconcile(CancellationToken stoppingToken)
     {
-        bool wanted;
+        bool wanted, lightPlayStation;
         string[] skipVendors, excludedDevices;
 
         lock (_lock)
         {
             wanted = _wanted;
+            lightPlayStation = _lightPlayStation;
             skipVendors = _skipVendors;
             excludedDevices = _excludedDevices;
         }
 
         // What the running OpenRGB was configured with; a change means a restart
-        string[] configuration = [.. skipVendors, .. excludedDevices.Select(x => "device:" + x)];
+        string[] configuration = [.. skipVendors, .. excludedDevices.Select(x => "device:" + x), $"playstation:{lightPlayStation}"];
 
         if (!wanted)
         {
@@ -178,7 +182,7 @@ internal sealed class OpenRgbManager
         if (!EnsureInstalled(stoppingToken))
             return;
 
-        WriteSettings(skipVendors, excludedDevices);
+        WriteSettings(skipVendors, excludedDevices, lightPlayStation);
 
         var exePath = Path.Combine(InstallDirectory, ExeName);
 
@@ -293,10 +297,11 @@ internal sealed class OpenRgbManager
     /// <summary>
     /// Writes which detectors OpenRGB may run. Detectors for a vendor in
     /// <paramref name="skipVendors"/> are off, because ChromaBridge drives that vendor's
-    /// devices through the vendor's own software and two writers on one device fight.
+    /// devices through the vendor's own software and two writers on one device fight. The
+    /// PlayStation controller detectors are off unless <paramref name="lightPlayStation"/>.
     /// Everything else OpenRGB has written to its settings file is kept.
     /// </summary>
-    private static void WriteSettings(string[] skipVendors, string[] excludedDevices)
+    private static void WriteSettings(string[] skipVendors, string[] excludedDevices, bool lightPlayStation)
     {
         Directory.CreateDirectory(ConfigDirectory);
 
@@ -329,7 +334,8 @@ internal sealed class OpenRgbManager
         {
             var skip = s_alwaysOff.Contains(name, StringComparer.OrdinalIgnoreCase)
                 || skipVendors.Any(x => name.Contains(x, StringComparison.OrdinalIgnoreCase))
-                || forExcluded.Contains(name);
+                || forExcluded.Contains(name)
+                || (!lightPlayStation && PlayStationControllers.DetectorNames.Contains(name, StringComparer.OrdinalIgnoreCase));
 
             if (skip)
                 skipped++;
@@ -342,7 +348,7 @@ internal sealed class OpenRgbManager
 
         File.WriteAllText(path, settings.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
 
-        Log.Info($"[openrgb] Wrote OpenRGB settings: {names.Count} detectors, {skipped} off for {(skipVendors.Length == 0 ? "no vendors" : string.Join(", ", skipVendors))}"
+        Log.Info($"[openrgb] Wrote OpenRGB settings: {names.Count} detectors, {skipped} off for {(skipVendors.Length == 0 ? "no vendors" : string.Join(", ", skipVendors))}; PlayStation controllers {(lightPlayStation ? "on" : "off")}"
             + (forExcluded.Count == 0 ? "" : $"; off for switched-off devices: {string.Join(", ", forExcluded.Order(StringComparer.Ordinal))}"));
     }
 
@@ -360,6 +366,13 @@ internal sealed class OpenRgbManager
 
         foreach (var device in devices)
         {
+            // Switching off a DualSense Edge must not take a DualSense with it
+            if (PlayStationControllers.DetectorFor(device) is { } playStation)
+            {
+                result.Add(playStation);
+                continue;
+            }
+
             var byName = detectors
                 .Where(d => d.Length >= 6 && device.StartsWith(d, StringComparison.OrdinalIgnoreCase))
                 .ToArray();

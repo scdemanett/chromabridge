@@ -259,6 +259,9 @@ internal static class Program
             if (before.Brightness != after.Brightness)
                 changes.Add($"{id} brightness {before.Brightness} -> {after.Brightness}");
 
+            if (before.LightPlayStationControllers != after.LightPlayStationControllers)
+                changes.Add($"{id} PlayStation controllers {(after.LightPlayStationControllers ? "on" : "off")}");
+
             foreach (var device in after.ExcludedDevices.Except(before.ExcludedDevices, StringComparer.OrdinalIgnoreCase))
                 changes.Add($"{id} \"{device}\" off");
 
@@ -279,7 +282,7 @@ internal static class Program
     {
         var openRgb = settings.For(KnownProviders.OpenRgb);
 
-        s_openRgb.Configure(openRgb.Enabled, openRgb.SkipVendors, openRgb.ExcludedDevices);
+        s_openRgb.Configure(openRgb.Enabled, openRgb.SkipVendors, openRgb.ExcludedDevices, openRgb.LightPlayStationControllers);
     }
 
     private static string? ReadOption(string[] args, string name)

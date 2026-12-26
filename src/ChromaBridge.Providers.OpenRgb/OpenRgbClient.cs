@@ -9,7 +9,7 @@ namespace ChromaBridge.Providers.OpenRgb;
 /// <summary>
 /// One controller as OpenRGB describes it.
 /// </summary>
-internal sealed record OpenRgbController(int Index, string Name, string Vendor, int LedCount);
+internal sealed record OpenRgbController(int Index, int Type, string Name, string Vendor, int LedCount);
 
 /// <summary>
 /// A client for the OpenRGB SDK server (TCP, port 6742 by default). Implements the part of
@@ -174,15 +174,16 @@ internal sealed class OpenRgbClient : IDisposable
     }
 
     /// <summary>
-    /// Reads the controller data block far enough to get the name, the vendor and the LED
-    /// count. The block has no offsets, so every field before them has to be walked.
+    /// Reads the controller data block far enough to get the type, the name, the vendor and the
+    /// LED count. The block has no offsets, so every field before them has to be walked.
     /// </summary>
     internal static OpenRgbController ParseController(int index, byte[] data, uint version)
     {
         var reader = new BlockReader(data);
 
         reader.Skip(4); // data_size
-        reader.Skip(4); // type
+
+        var type = reader.ReadInt32();
 
         var name = reader.ReadString();
         var vendor = version >= 1 ? reader.ReadString() : "";
@@ -239,7 +240,7 @@ internal sealed class OpenRgbClient : IDisposable
 
         var ledCount = reader.ReadUInt16();
 
-        return new OpenRgbController(index, name.Length > 0 ? name : $"OpenRGB Device {index + 1}", vendor, ledCount);
+        return new OpenRgbController(index, type, name.Length > 0 ? name : $"OpenRGB Device {index + 1}", vendor, ledCount);
     }
 
     private void Send(uint deviceIndex, uint packetId, ReadOnlySpan<byte> data)
@@ -332,6 +333,8 @@ internal sealed class OpenRgbClient : IDisposable
 
             return value;
         }
+
+        public int ReadInt32() => BinaryPrimitives.ReadInt32LittleEndian(Take(4));
 
         public string ReadString()
         {

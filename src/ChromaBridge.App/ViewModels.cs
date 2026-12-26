@@ -55,6 +55,7 @@ public sealed class DeviceViewModel(string name, Action changed) : ObservableObj
     private int _lights;
     private string _rate = "";
     private bool _reported = true;
+    private bool _canSwitch = true;
 
     public string Name { get; } = name;
 
@@ -66,6 +67,13 @@ public sealed class DeviceViewModel(string name, Action changed) : ObservableObj
             if (Set(ref _isDriven, value))
                 changed();
         }
+    }
+
+    /// <summary>False for a PlayStation controller while lighting those is off: that switch decides.</summary>
+    public bool CanSwitch
+    {
+        get => _canSwitch;
+        set => Set(ref _canSwitch, value);
     }
 
     public IReadOnlyList<MappingOption> MappingOptions => MappingOption.All;
@@ -146,6 +154,7 @@ public sealed class ProviderViewModel(string id, string displayName, Action chan
 {
     private bool _loading;
     private bool _enabled = true;
+    private bool _lightPlayStation;
     private double _gamma = 1;
     private double _saturation = 1;
     private double _brightness = 1;
@@ -166,6 +175,23 @@ public sealed class ProviderViewModel(string id, string displayName, Action chan
         get => _enabled;
         set => Edit(Set(ref _enabled, value));
     }
+
+    /// <summary>Only the OpenRGB card has the PlayStation controller switch.</summary>
+    public bool HasPlayStationSwitch => Id == KnownProviders.OpenRgb;
+
+    public bool LightPlayStation
+    {
+        get => _lightPlayStation;
+        set
+        {
+            Edit(Set(ref _lightPlayStation, value));
+
+            foreach (var device in Devices)
+                device.CanSwitch = CanSwitch(device.Name);
+        }
+    }
+
+    private bool CanSwitch(string deviceName) => _lightPlayStation || PlayStationControllers.DetectorFor(deviceName) == null;
 
     public double Gamma
     {
@@ -229,6 +255,7 @@ public sealed class ProviderViewModel(string id, string displayName, Action chan
         _loading = true;
 
         Enabled = settings.Enabled;
+        LightPlayStation = settings.LightPlayStationControllers;
         Gamma = settings.Gamma;
         Saturation = settings.Saturation;
         Brightness = settings.Brightness;
@@ -246,7 +273,7 @@ public sealed class ProviderViewModel(string id, string displayName, Action chan
             if (name.Trim().Length == 0 || Devices.Any(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase)))
                 continue;
 
-            var row = new DeviceViewModel(name, OnDeviceChanged);
+            var row = new DeviceViewModel(name, OnDeviceChanged) { CanSwitch = CanSwitch(name) };
             row.Load(false, settings.MappingFor(name));
             row.MarkUnreported();
             Devices.Add(row);
@@ -284,6 +311,7 @@ public sealed class ProviderViewModel(string id, string displayName, Action chan
         return new ProviderSettings
         {
             Enabled = Enabled,
+            LightPlayStationControllers = LightPlayStation,
             Gamma = Gamma,
             Saturation = Saturation,
             Brightness = Brightness,
@@ -331,7 +359,7 @@ public sealed class ProviderViewModel(string id, string displayName, Action chan
 
             if (row == null)
             {
-                row = new DeviceViewModel(device.Name, OnDeviceChanged);
+                row = new DeviceViewModel(device.Name, OnDeviceChanged) { CanSwitch = CanSwitch(device.Name) };
                 row.Load(
                     !_excluded.Contains(device.Name, StringComparer.OrdinalIgnoreCase),
                     _mappings.TryGetValue(device.Name, out var mapping) ? mapping : ZoneMapping.Repeat);
