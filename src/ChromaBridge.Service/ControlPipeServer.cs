@@ -10,7 +10,7 @@ namespace ChromaBridge.Service;
 /// <summary>
 /// The named pipe the tray app talks to. The service is elevated and the tray app is not,
 /// so the pipe is opened to the logged-in user explicitly, and the only things a client can
-/// do are read status and change lighting settings.
+/// do are read status, change lighting settings, ask for an update and stop the service.
 /// </summary>
 internal sealed class ControlPipeServer
 {

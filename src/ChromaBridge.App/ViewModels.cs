@@ -449,6 +449,16 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private string? _notifiedVersion;
     private string _helperText = "Connecting to the helper...";
 
+    private const long HelperStartWindowMs = 40000;
+    private const long HelperStartRetryMs = 5000;
+
+    /// <summary>How long a helper that was just started may take to answer.</summary>
+    private const long HelperStartupMs = 10000;
+
+    private readonly long _launched = Environment.TickCount64;
+    private long _helperStartRequested = long.MinValue / 2;
+    private bool _stopping;
+
     public ObservableCollection<ProviderViewModel> Providers { get; } = [];
 
     public ICommand StartHelperCommand { get; }
@@ -459,10 +469,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public ICommand InstallUpdateCommand { get; }
 
-    public ICommand ExitCommand { get; }
+    public ICommand ExitAppCommand { get; }
 
-    /// <summary>Raised when the user asks to exit the tray app from the window.</summary>
-    public event Action? ExitRequested;
+    public ICommand ExitAllCommand { get; }
+
+    /// <summary>Raised when the user asks to exit from the window: true to stop the helper as well.</summary>
+    public event Action<bool>? ExitRequested;
 
     /// <summary>Raised after the tray icon preference changes.</summary>
     public event Action<bool>? ShowTrayIconChanged;
@@ -610,7 +622,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             Providers.Add(new ProviderViewModel(id, displayName, OnSettingsEdited));
 
         StartHelperCommand = new RelayCommand(StartHelper);
-        ExitCommand = new RelayCommand(() => ExitRequested?.Invoke());
+        ExitAppCommand = new RelayCommand(() => ExitRequested?.Invoke(false));
+        ExitAllCommand = new RelayCommand(() => ExitRequested?.Invoke(true));
         OpenLogsCommand = new RelayCommand(OpenLogs);
 
         // Sent on the next poll: the connection carries one request at a time
@@ -634,6 +647,67 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         _pollTimer.Start();
         _ = PollAsync();
+    }
+
+    /// <summary>
+    /// Sends any edit still waiting and, if asked to, tells the helper to stop. Both go over connections of
+    /// their own: the shared one may be waiting on a request the helper is slow to answer
+    /// (a provider letting go of its devices takes seconds), and the stop must not wait for it.
+    /// </summary>
+    public async Task FinishAsync(bool stopHelper)
+    {
+        _stopping = true;
+        _pollTimer.Stop();
+
+        if (_saveTimer.IsEnabled && _settingsLoaded)
+        {
+            _saveTimer.Stop();
+
+            // The helper saves the file before it applies the change, so not waiting for the
+            // reply loses nothing
+            var settings = CollectSettings();
+            await AskHelperAsync((client, token) => client.SetSettingsAsync(settings, token));
+        }
+
+        if (!stopHelper)
+            return;
+
+        // A helper this app has just started may not be listening yet
+        while (!await AskHelperAsync((client, token) => client.ShutdownAsync(token)) && Environment.TickCount64 - _helperStartRequested < HelperStartupMs)
+            await Task.Delay(250);
+    }
+
+    /// <summary>Returns whether the helper answered within a couple of seconds.</summary>
+    private static async Task<bool> AskHelperAsync(Func<BridgeClient, CancellationToken, Task<BridgeMessage?>> request)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        using var client = new BridgeClient();
+
+        try
+        {
+            return await request(client, timeout.Token) != null;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// "Exit app and helper" stops the helper, so starting the app has to bring it back. The logon task does
+    /// that with no prompt. Tried for a while after the app starts, because a helper that is
+    /// still shutting down makes Windows ignore the request; after that it is up to the
+    /// user, through the button in the window.
+    /// </summary>
+    private void StartHelperAfterLaunch()
+    {
+        var now = Environment.TickCount64;
+
+        if (_stopping || now - _launched > HelperStartWindowMs || now - _helperStartRequested < HelperStartRetryMs)
+            return;
+
+        _helperStartRequested = now;
+        _ = Task.Run(StartupRegistration.RunHelperTask);
     }
 
     private async Task PollAsync()
@@ -685,6 +759,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
                 foreach (var provider in Providers)
                     provider.Clear();
+
+                StartHelperAfterLaunch();
 
                 return;
             }
@@ -762,17 +838,22 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         try
         {
-            var settings = new BridgeSettings { CheckForUpdates = CheckForUpdates, VerboseLogging = VerboseLogging };
-
-            foreach (var provider in Providers)
-                settings.Providers[provider.Id] = provider.ToSettings();
-
-            await _client.SetSettingsAsync(settings);
+            await _client.SetSettingsAsync(CollectSettings());
         }
         finally
         {
             _busy = false;
         }
+    }
+
+    private BridgeSettings CollectSettings()
+    {
+        var settings = new BridgeSettings { CheckForUpdates = CheckForUpdates, VerboseLogging = VerboseLogging };
+
+        foreach (var provider in Providers)
+            settings.Providers[provider.Id] = provider.ToSettings();
+
+        return settings;
     }
 
     /// <summary>Shows the log folder, which is what a bug report needs attached.</summary>

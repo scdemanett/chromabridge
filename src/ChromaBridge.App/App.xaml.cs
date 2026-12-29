@@ -6,8 +6,9 @@ using Forms = System.Windows.Forms;
 namespace ChromaBridge.App;
 
 /// <summary>
-/// The tray app. It only shows status and edits settings; the service does the lighting,
-/// so closing this app changes nothing on the devices.
+/// The tray app. It only shows status and edits settings; the service does the lighting.
+/// Closing the window leaves everything running. There are two ways to exit: this app alone,
+/// which leaves the lights following Chroma, or this app and the service.
 /// </summary>
 public partial class App : Application
 {
@@ -18,6 +19,7 @@ public partial class App : Application
     private MainWindow? _window;
     private MainViewModel? _viewModel;
     private bool _updateWaiting;
+    private bool _exiting;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -41,7 +43,8 @@ public partial class App : Application
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add("Open ChromaBridge", null, (_, _) => ShowWindow());
         menu.Items.Add(new Forms.ToolStripSeparator());
-        menu.Items.Add("Exit", null, (_, _) => ExitApp());
+        menu.Items.Add(new Forms.ToolStripMenuItem("Exit app", null, (_, _) => ExitApp(stopHelper: false)) { ToolTipText = "The lights keep following Chroma." });
+        menu.Items.Add(new Forms.ToolStripMenuItem("Exit app and helper", null, (_, _) => ExitApp(stopHelper: true)) { ToolTipText = "Stops ChromaBridge completely, lighting included." });
 
         _trayIcon = new Forms.NotifyIcon
         {
@@ -57,6 +60,9 @@ public partial class App : Application
         _trayIcon.BalloonTipClicked += (_, _) => ShowWindow();
         _viewModel.UpdateFound += version =>
         {
+            if (_exiting)
+                return;
+
             _updateWaiting = true;
             ApplyTrayIconVisibility();
             TrayBalloon.Show(_trayIcon, "ChromaBridge update", $"Version {version} is available. Open ChromaBridge to install it.", 10000);
@@ -83,12 +89,15 @@ public partial class App : Application
 
     private void ApplyTrayIconVisibility()
     {
-        if (_trayIcon != null && _viewModel != null)
+        if (_trayIcon != null && _viewModel != null && !_exiting)
             _trayIcon.Visible = _viewModel.ShowTrayIcon || _updateWaiting;
     }
 
     private void ShowWindow()
     {
+        if (_exiting)
+            return;
+
         if (_window == null)
         {
             _window = new MainWindow { DataContext = _viewModel };
@@ -110,12 +119,26 @@ public partial class App : Application
         _window.Activate();
     }
 
-    private void ExitApp()
+    /// <param name="stopHelper">
+    /// True stops everything: the helper, its hosts and the OpenRGB it started. False closes
+    /// only this app, and the lights keep following Chroma.
+    /// </param>
+    private async void ExitApp(bool stopHelper)
     {
+        if (_exiting)
+            return;
+
+        _exiting = true;
+
         if (_window is { IsVisible: true })
             _window.SavePlacement();
 
         _showWait?.Unregister(null);
+
+        // Let go of the single-instance names now: a copy started while this one is still
+        // telling the helper to stop must run, not hand over to an app that is leaving
+        _mutex?.Dispose();
+        _showEvent?.Dispose();
 
         if (_trayIcon != null)
         {
@@ -123,7 +146,15 @@ public partial class App : Application
             _trayIcon.Dispose();
         }
 
-        _viewModel?.Dispose();
+        // Gone from the screen at once; the helper is told in the background
+        _window?.Hide();
+
+        if (_viewModel != null)
+        {
+            await _viewModel.FinishAsync(stopHelper);
+            _viewModel.Dispose();
+        }
+
         Shutdown();
     }
 }

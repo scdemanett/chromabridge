@@ -150,6 +150,16 @@ internal sealed class OpenRgbDevice(OpenRgbClient client, int index, string name
     /// </summary>
     public static readonly TimeSpan MinWriteInterval = TimeSpan.FromMilliseconds(45);
 
+    /// <summary>
+    /// The shortest gap between two writes while the color only creeps. A slow effect such as
+    /// a spectrum cycle changes every frame by a step too small to see, and each one cost a
+    /// full hardware write. Bigger changes still go out after <see cref="MinWriteInterval"/>.
+    /// </summary>
+    public static readonly TimeSpan SmallStepInterval = TimeSpan.FromMilliseconds(150);
+
+    /// <summary>A change below this, in every channel of every light, is a small step (of 255).</summary>
+    private const int SmallStep = 8;
+
     private readonly Rgb[] _last = new Rgb[lightCount];
     private readonly Rgb[] _leds = new Rgb[ledCount];
     private bool _written;
@@ -173,7 +183,9 @@ internal sealed class OpenRgbDevice(OpenRgbClient client, int index, string name
 
         var now = Stopwatch.GetTimestamp();
 
-        if (_written && Stopwatch.GetElapsedTime(_lastWrite, now) < MinWriteInterval)
+        // While Razer keeps sending, the color a fade ends on is written by a later frame. If
+        // the frames stop first (the PC was locked), the light stays within a small step of it.
+        if (_written && Stopwatch.GetElapsedTime(_lastWrite, now) < (IsSmallStep(colors) ? SmallStepInterval : MinWriteInterval))
             return;
 
         colors.CopyTo(_leds);
@@ -183,5 +195,23 @@ internal sealed class OpenRgbDevice(OpenRgbClient client, int index, string name
         colors.CopyTo(_last);
         _written = true;
         _lastWrite = now;
+    }
+
+    /// <summary>Whether every light is within <see cref="SmallStep"/> of the color last written.</summary>
+    private bool IsSmallStep(ReadOnlySpan<Rgb> colors)
+    {
+        for (var i = 0; i < colors.Length; i++)
+        {
+            // Off is never a small step: a light left faintly on is visible
+            if (colors[i].ToColorRef() == 0 && _last[i].ToColorRef() != 0)
+                return false;
+
+            if (Math.Abs(colors[i].R - _last[i].R) >= SmallStep
+                || Math.Abs(colors[i].G - _last[i].G) >= SmallStep
+                || Math.Abs(colors[i].B - _last[i].B) >= SmallStep)
+                return false;
+        }
+
+        return true;
     }
 }

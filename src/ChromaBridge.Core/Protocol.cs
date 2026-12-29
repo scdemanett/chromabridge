@@ -17,6 +17,7 @@ public static class MessageTypes
     public const string SetSettings = "setSettings";
     public const string CheckForUpdates = "checkForUpdates";
     public const string InstallUpdate = "installUpdate";
+    public const string Shutdown = "shutdown";
 
     // Service -> tray app
     public const string Status = "status";

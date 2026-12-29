@@ -10,7 +10,8 @@ namespace ChromaBridge.Service;
 /// <summary>
 /// The ChromaBridge helper. It has no window: it starts one host process per enabled
 /// provider, keeps them running, owns the settings file, and answers the tray app over a
-/// named pipe. Lighting keeps working when the tray app is closed.
+/// named pipe. Lighting keeps working when the tray app is closed; "Exit app and helper" in
+/// the tray app stops this process, its hosts and the OpenRGB it started.
 ///
 /// It needs administrator rights for ASUS (the host processes inherit them), so it is meant
 /// to be started by a logon scheduled task that runs with highest privileges.
@@ -18,6 +19,7 @@ namespace ChromaBridge.Service;
 /// Switches:
 ///   --stop                          asks a running service to shut down cleanly
 ///   --register-startup [--user SID] creates the logon task (needs administrator rights)
+///   --disable-startup [--user SID]  keeps the task for starting on demand, not at logon
 ///   --unregister-startup            removes the logon task (needs administrator rights)
 /// </summary>
 internal static class Program
@@ -27,6 +29,9 @@ internal static class Program
 
     private static readonly OpenRgbManager s_openRgb = new();
     private static readonly UpdateManager s_updates = new();
+
+    /// <summary>Set by --stop, the installer or "Exit app and helper" in the tray app.</summary>
+    private static EventWaitHandle? s_stopEvent;
 
     private static BridgeSettings s_settings = new();
     private static bool s_startsAtLogin;
@@ -45,7 +50,9 @@ internal static class Program
             return 0;
         }
 
-        if (args.Contains("--register-startup", StringComparer.OrdinalIgnoreCase))
+        var disableStartup = args.Contains("--disable-startup", StringComparer.OrdinalIgnoreCase);
+
+        if (disableStartup || args.Contains("--register-startup", StringComparer.OrdinalIgnoreCase))
         {
             // The folder is checked before anything (the log included) is written into it
             if (!DataDirectory.Secure())
@@ -53,7 +60,7 @@ internal static class Program
 
             Log.Initialize("setup");
 
-            return StartupTask.Register(ReadOption(args, "--user")) ? 0 : 1;
+            return StartupTask.Register(ReadOption(args, "--user"), atLogon: !disableStartup) ? 0 : 1;
         }
 
         if (args.Contains("--unregister-startup", StringComparer.OrdinalIgnoreCase))
@@ -88,6 +95,8 @@ internal static class Program
 
         using var stopEvent = new EventWaitHandle(false, EventResetMode.ManualReset, BridgePaths.ServiceStopEventName);
         using var stopping = new CancellationTokenSource();
+
+        s_stopEvent = stopEvent;
 
         s_settings = SettingsStore.Load();
         Log.VerboseEnabled = s_settings.VerboseLogging;
@@ -190,6 +199,13 @@ internal static class Program
             case MessageTypes.InstallUpdate:
                 s_updates.RequestInstall();
                 return new BridgeMessage { Type = MessageTypes.Status, Status = CreateStatus() };
+
+            // Stopping closes the pipe, so it waits a moment for the reply to go out: the app
+            // takes the reply as proof that the helper heard it
+            case MessageTypes.Shutdown:
+                Log.Info("The app asked the helper to stop");
+                _ = Task.Delay(250).ContinueWith(_ => s_stopEvent?.Set(), TaskScheduler.Default);
+                return new BridgeMessage { Type = MessageTypes.Shutdown };
 
             default:
                 return new BridgeMessage { Type = MessageTypes.Error, Error = $"Unknown request '{request.Type}'." };
@@ -303,7 +319,7 @@ internal static class Program
 
         if (s_startsAtLoginChecked == 0 || now - s_startsAtLoginChecked > 5000)
         {
-            s_startsAtLogin = StartupTask.IsRegistered();
+            s_startsAtLogin = StartupTask.StartsAtLogon();
             s_startsAtLoginChecked = now;
         }
 

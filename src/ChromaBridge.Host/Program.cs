@@ -1,5 +1,6 @@
 // Licensed under the MIT license. See LICENSE.txt in the project root.
 
+using System.Diagnostics;
 using ChromaBridge.Chroma;
 using ChromaBridge.Providers;
 using ChromaBridge.Providers.Asus;
@@ -31,6 +32,7 @@ internal static class Program
     private static volatile ColorCorrection s_correction = ColorCorrection.Identity;
     private static volatile DeviceWorker[] s_workers = [];
     private static volatile List<DeviceStatus> s_excludedDevices = [];
+    private static volatile ILightingProvider? s_provider;
     private static volatile string s_message = "Starting...";
     private static volatile bool s_chromaLive;
     private static volatile bool s_deviceLost;
@@ -47,6 +49,8 @@ internal static class Program
         Log.Info($"ChromaBridge host v{ProcessInfo.Version} starting for provider '{s_providerId}' (elevated: {ProcessInfo.IsElevated})");
 
         using var provider = CreateProvider(s_providerId);
+
+        s_provider = provider;
 
         if (provider == null)
         {
@@ -216,6 +220,12 @@ internal static class Program
         }
     }
 
+    /// <summary>
+    /// How long a requested stop may take. Just under the 10 s after which the service ends a
+    /// host itself, so it also holds when the service crashed and cannot.
+    /// </summary>
+    private const int StopDeadlineMs = 9000;
+
     /// <summary>Reads messages from the service until it asks for a stop or goes away.</summary>
     private static void ReadInput()
     {
@@ -254,13 +264,29 @@ internal static class Program
         // Standard input closing means the service is gone: stop and hand control back
         var wasRunning = s_state == ProviderState.Running;
 
+        // Nobody is left to end this process if a vendor call hangs during the shutdown
+        new Thread(() =>
+        {
+            Thread.Sleep(StopDeadlineMs);
+            Log.Error($"The host did not shut down within {StopDeadlineMs / 1000} s; ending it");
+
+            // Not Environment.Exit, which can wait on the very library that hangs
+            Process.GetCurrentProcess().Kill();
+        })
+        { IsBackground = true, Name = "Stop failsafe" }.Start();
+
         s_stopping.Cancel();
 
         // While still looking for devices the main thread can be inside a vendor call that
-        // takes up to a minute and cannot be cancelled. Nothing is held yet, so just leave.
+        // takes up to a minute and cannot be cancelled. While nothing is held, just leave.
+        // Otherwise the main thread hands control back, within the deadline above.
         if (!wasRunning)
         {
             Thread.Sleep(2000);
+
+            if (s_provider is { HoldsControl: true })
+                return;
+
             Log.Info("Stopped while waiting for devices");
             Environment.Exit(ExitStopped);
         }

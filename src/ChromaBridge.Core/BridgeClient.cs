@@ -57,6 +57,9 @@ public sealed class BridgeClient : IDisposable
 
     public Task<BridgeMessage?> InstallUpdateAsync(CancellationToken cancellationToken = default) => SendAsync(new BridgeMessage { Type = MessageTypes.InstallUpdate }, cancellationToken);
 
+    /// <summary>Asks the service to stop, which ends the hosts and the OpenRGB it started.</summary>
+    public Task<BridgeMessage?> ShutdownAsync(CancellationToken cancellationToken = default) => SendAsync(new BridgeMessage { Type = MessageTypes.Shutdown }, cancellationToken);
+
     private async Task ConnectAsync(CancellationToken cancellationToken)
     {
         Disconnect();

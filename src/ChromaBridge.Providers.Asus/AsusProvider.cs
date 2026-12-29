@@ -23,7 +23,9 @@ public sealed class AsusProvider : ILightingProvider
     private static readonly TimeSpan s_maxRetryDelay = TimeSpan.FromSeconds(30);
 
     private IAuraSdk? _sdk;
-    private bool _hasControl;
+    private volatile bool _hasControl;
+
+    public bool HoldsControl => _hasControl;
 
     public IReadOnlyList<ILightingDevice> Connect(Action<string> report, CancellationToken cancellationToken)
     {
@@ -42,7 +44,7 @@ public sealed class AsusProvider : ILightingProvider
             {
                 report(attempt == 1 ? "Looking for ASUS devices..." : $"Looking for ASUS devices (attempt {attempt})...");
 
-                var devices = TryConnect(attempt);
+                var devices = TryConnect(attempt, cancellationToken);
 
                 if (devices.Count > 0)
                     return devices;
@@ -75,7 +77,7 @@ public sealed class AsusProvider : ILightingProvider
 
     public void Dispose() => Disconnect();
 
-    private List<ILightingDevice> TryConnect(int attempt)
+    private List<ILightingDevice> TryConnect(int attempt, CancellationToken cancellationToken)
     {
         _sdk = AuraSdk.Create();
 
@@ -86,9 +88,13 @@ public sealed class AsusProvider : ILightingProvider
         if (found.Count == 0)
             return [];
 
-        // Take control, then enumerate again and use those objects
-        _sdk.SwitchMode();
+        // Enumerating takes seconds; a stop asked for meanwhile must not end up holding Aura
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // Take control, then enumerate again and use those objects. The flag goes first, so
+        // the host never leaves between the two.
         _hasControl = true;
+        _sdk.SwitchMode();
 
         Log.Info("Requested control of Aura lighting (the SDK does not report whether Armoury Crate granted it)");
 

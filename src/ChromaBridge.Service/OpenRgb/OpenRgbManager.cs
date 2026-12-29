@@ -50,6 +50,7 @@ internal sealed class OpenRgbManager
     private string[] _excludedDevices = [];
     private bool _lightPlayStation;
     private string[] _runningWith = [];
+    private KillOnCloseJob? _job;
     private Process? _process;
     private TimeSpan _restartDelay = s_initialRestartDelay;
     private DateTime _notBefore = DateTime.MinValue;
@@ -196,11 +197,34 @@ internal sealed class OpenRgbManager
             _runningWith = configuration;
 
             Log.Info($"[openrgb] Started OpenRGB {Version} unelevated (PID {_process.Id})");
+
+            EndWithHelper(_process);
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
         {
             Log.Error("[openrgb] Could not start OpenRGB as the logged-in user", ex);
             Fail("OpenRGB could not be started as your user account. See the service log.");
+        }
+    }
+
+    /// <summary>
+    /// OpenRGB does not notice when the helper is gone, so a crash would leave it running and
+    /// the next helper would take it for one the user started. Lighting works without this,
+    /// so a failure is only logged.
+    /// </summary>
+    private void EndWithHelper(Process process)
+    {
+        try
+        {
+            // The one before it held a process that has ended by now
+            _job?.Dispose();
+            _job = null;
+            _job = new KillOnCloseJob();
+            _job.Add(process);
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+        {
+            Log.Error("[openrgb] OpenRGB will keep running if the helper crashes", ex);
         }
     }
 

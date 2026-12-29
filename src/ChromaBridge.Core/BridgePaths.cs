@@ -23,6 +23,9 @@ public static class BridgePaths
 
     public const string ServiceMutexName = "ChromaBridge.Service";
 
+    /// <summary>The scheduled task that starts the service at logon. The installer uses the same name.</summary>
+    public const string HelperTaskName = "ChromaBridge Helper";
+
     public const string AppMutexName = "ChromaBridge.App";
 
     /// <summary>Signaled by a second tray app instance to make the running one show its window.</summary>

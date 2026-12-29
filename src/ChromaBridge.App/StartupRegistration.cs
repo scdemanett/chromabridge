@@ -42,13 +42,33 @@ internal static class StartupRegistration
         return true;
     }
 
+    /// <summary>
+    /// Starts the helper through its logon task, which runs it as administrator with no
+    /// prompt. Does nothing when the task is not there or the helper already runs.
+    /// </summary>
+    public static void RunHelperTask()
+    {
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "schtasks.exe"), $"/Run /TN \"{BridgePaths.HelperTaskName}\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true
+            });
+        }
+        catch (Win32Exception)
+        {
+            // The window still offers to start the helper by hand
+        }
+    }
+
     private static bool RunHelperElevated(bool register)
     {
         // Pass this user's SID: with over-the-shoulder elevation the elevated process runs
         // as a different account, and the task must be for the person at the keyboard.
         using var identity = WindowsIdentity.GetCurrent();
 
-        var arguments = register ? $"--register-startup --user {identity.User?.Value}" : "--unregister-startup";
+        var arguments = $"{(register ? "--register-startup" : "--disable-startup")} --user {identity.User?.Value}";
 
         try
         {

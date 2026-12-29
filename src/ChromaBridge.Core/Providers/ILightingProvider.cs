@@ -25,6 +25,12 @@ public interface ILightingProvider : IDisposable
     /// <param name="report">Called with a plain-words progress message for the UI.</param>
     IReadOnlyList<ILightingDevice> Connect(Action<string> report, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Whether leaving without <see cref="Disconnect"/> would keep the vendor software from
+    /// getting its lighting back. Can turn true while <see cref="Connect"/> is still running.
+    /// </summary>
+    bool HoldsControl => false;
+
     /// <summary>Hands lighting control back to the vendor software.</summary>
     void Disconnect();
 }

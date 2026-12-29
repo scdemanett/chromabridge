@@ -117,20 +117,36 @@
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel Margin="20">
 
-            <DockPanel>
-                <CheckBox DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="{Binding StartsAtLogin}" Content="Start at login"
-                          Visibility="{Binding Connected, Converter={StaticResource BoolToVisibility}}"
-                          ToolTip="Start ChromaBridge when you log in to Windows. Changing this asks for administrator approval." />
-                <CheckBox DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="{Binding ShowTrayIcon}" Content="Show tray icon" Margin="0,0,20,0"
-                          ToolTip="Turn off to run ChromaBridge with no tray icon. To see this window again, start ChromaBridge from the Start menu. The icon comes back while an update is waiting." />
-                <Button DockPanel.Dock="Right" Content="Exit ChromaBridge" Command="{Binding ExitCommand}" Padding="12,4" VerticalAlignment="Center" Margin="0,0,20,0"
-                        Visibility="{Binding TrayIconHidden, Converter={StaticResource BoolToVisibility}}"
-                        ToolTip="Close the tray app. Lighting keeps running; the helper does that." />
+            <Grid Margin="0,0,0,12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <!-- Tall enough for the exit buttons, so nothing below moves when they come and go -->
+                    <RowDefinition Height="Auto" MinHeight="36" />
+                </Grid.RowDefinitions>
                 <Image x:Name="Lockup" Height="44" HorizontalAlignment="Left" Stretch="Uniform"
                        RenderOptions.BitmapScalingMode="HighQuality" ToolTip="ChromaBridge"
                        AutomationProperties.Name="ChromaBridge" />
-            </DockPanel>
-            <TextBlock Text="{Binding HelperText}" Style="{StaticResource Secondary}" Margin="0,4,0,16" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="20,0,0,0">
+                    <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding ShowTrayIcon}" Content="Show tray icon"
+                              ToolTip="Turn off to run ChromaBridge with no tray icon. To see this window again, start ChromaBridge from the Start menu. The icon comes back while an update is waiting." />
+                    <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding StartsAtLogin}" Content="Start at login" Margin="20,0,0,0"
+                              Visibility="{Binding Connected, Converter={StaticResource BoolToVisibility}}"
+                              ToolTip="Start ChromaBridge when you log in to Windows. Changing this asks for administrator approval." />
+                </StackPanel>
+                <TextBlock Grid.Row="1" Text="{Binding HelperText}" Style="{StaticResource Secondary}" Margin="0,4,0,0" />
+                <!-- With no tray icon there is no tray menu, so its two exits are offered here -->
+                <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="20,4,0,0"
+                            Visibility="{Binding TrayIconHidden, Converter={StaticResource BoolToVisibility}}">
+                    <Button Content="Exit app" Command="{Binding ExitAppCommand}" Padding="12,4"
+                            ToolTip="Close this app. The lights keep following Chroma." />
+                    <Button Content="Exit app and helper" Command="{Binding ExitAllCommand}" Padding="12,4" Margin="8,0,0,0"
+                            ToolTip="Stop ChromaBridge completely, lighting included. Starting ChromaBridge again brings it back." />
+                </StackPanel>
+            </Grid>
 
             <!-- Shown when a newer version is waiting. Nothing is downloaded until Install is clicked. -->
             <Border Style="{StaticResource Card}" Margin="0,0,0,12" Visibility="{Binding UpdateAvailable, Converter={StaticResource BoolToVisibility}}">

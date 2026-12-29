@@ -60,7 +60,16 @@ Open ChromaBridge from the tray icon. For each provider you can:
 - choose how the five Chroma Link colors are laid out on each device
 - adjust gamma, saturation and brightness
 
-Lighting keeps working when the window is closed.
+Lighting keeps working when the window is closed, because ChromaBridge stays in the tray.
+The tray icon's menu has two ways to exit:
+
+- **Exit app** closes the tray app only. The background helper keeps the lights following
+  Chroma.
+- **Exit app and helper** stops everything: the lighting, the helper, and the OpenRGB that
+  ChromaBridge started (one you started yourself is left alone). Starting ChromaBridge again
+  brings the lighting back.
+
+With the tray icon hidden, both are buttons in the window.
 
 ## Updates
 
@@ -86,8 +95,12 @@ to while reproducing a problem, then off again.
   and it is set to leave Razer devices alone, and ASUS or Corsair devices while their own
   provider is on, so it does not compete with their software. Switching an OpenRGB device
   off turns its OpenRGB detector off as well. Its SDK port is open to this PC only.
-  OpenRGB devices get every other Chroma frame, about 14 writes a second, because OpenRGB's
-  hardware writes are slow and cost it real CPU time; effects look the same.
+  OpenRGB devices get at most every other Chroma frame, about 14 writes a second, and about
+  6 while the color only drifts, because OpenRGB's hardware writes are slow and cost it real
+  CPU time; effects look the same.
+- Each provider that is on uses about a tenth of one CPU core for as long as Synapse is
+  sending, even when the color does not change. That is Razer's own library receiving
+  frames; turning off a provider you do not need saves its share.
 - PlayStation controllers are left alone unless you turn on **Light PlayStation controllers**
   on the OpenRGB card. Over Bluetooth, setting a DualSense's color changes how it reports its
   buttons and sticks, and apps that read it as a standard controller stop getting input until
@@ -118,7 +131,7 @@ A development build fetches Corsair's SDK on first use, like an installed copy d
 `tools\build-installer.ps1` publishes and builds both installers into `artifacts\installer`
 (`-Edition full` or `lite` for one) and needs Inno Setup 6.6 or later. Releases are cut by
 tagging `vX.Y.Z` with a matching `<Version>` in `src\Directory.Build.props` and release notes
-in `releases\X.Y.Z.md`.
+in `release-notes\X.Y.Z.md`.
 
 ## Credits and license
 

@@ -70,6 +70,10 @@ Filename: "{app}\ChromaBridge.Service.exe"; Parameters: "--stop"; Flags: runhidd
 Filename: "{app}\ChromaBridge.Service.exe"; Parameters: "--unregister-startup"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveTask"
 
 [Code]
+var
+  // Set once PrepareToInstall has switched the helper's task off
+  TaskPaused: Boolean;
+
 // True while the helper or a host process is still running. tasklist is the one process
 // listing available here; its output goes through a file.
 function HelperRunning(): Boolean;
@@ -85,6 +89,15 @@ begin
     Result := (Pos('"ChromaBridge.Service.exe"', Output) > 0) or (Pos('"ChromaBridge.Host.exe"', Output) > 0);
 end;
 
+// An install that was cancelled or failed must not leave the helper's task switched off
+procedure DeinitializeSetup();
+var
+  ResultCode: Integer;
+begin
+  if TaskPaused then
+    Exec(ExpandConstant('{sys}\schtasks.exe'), '/Change /TN "{#TaskName}" /ENABLE', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
 // Before files are replaced on an upgrade: close the tray app and ask the helper to stop,
 // which hands lighting control back and releases the files. The helper waits for its hosts
 // to release their devices, which takes seconds and varies, so wait for the processes to
@@ -96,6 +109,11 @@ var
 begin
   Result := '';
   Helper := ExpandConstant('{app}\ChromaBridge.Service.exe');
+
+  // The tray app starts the helper through its task. Opened during the install, it would bring
+  // the old helper back while its files are being replaced. [Run] registers the task afresh.
+  Exec(ExpandConstant('{sys}\schtasks.exe'), '/Change /TN "{#TaskName}" /DISABLE', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  TaskPaused := True;
 
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM ChromaBridge.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
