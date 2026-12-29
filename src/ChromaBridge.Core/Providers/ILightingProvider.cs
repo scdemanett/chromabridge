@@ -65,6 +65,22 @@ public interface ILightingDevice
     void CheckConnection()
     {
     }
+
+    /// <summary>
+    /// Whether the device does not show the colors last applied and would take them now: a
+    /// write failed, or the vendor software came back without them. Read about once a second
+    /// from another thread; the host then applies the last frame again.
+    /// </summary>
+    bool NeedsColors => false;
+
+    /// <summary>
+    /// Whether the last write failed. <see cref="Apply"/> may return without writing until it
+    /// tries again, which is not a write that worked.
+    /// </summary>
+    bool WriteFailed => false;
+
+    /// <summary>What a log should say about the device's connection, if anything.</summary>
+    string? Diagnostics => null;
 }
 
 /// <summary>

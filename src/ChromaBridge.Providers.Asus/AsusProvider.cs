@@ -247,9 +247,21 @@ internal sealed class AsusDevice : ILightingDevice
     private readonly IAuraRgbLight[] _lights;
     private readonly uint?[] _lastColors;
 
+    /// <summary>The last write failed, so the device may not show <see cref="_lastColors"/>.</summary>
+    private volatile bool _failed;
+
+    /// <summary>The shortest gap between two writes of the same colors, for as long as they fail.</summary>
+    private const long RetryMs = 900;
+
+    private long _lastTry;
+
     public string Name { get; }
 
     public int LightCount => _lights.Length;
+
+    public bool NeedsColors => _failed && Environment.TickCount64 - Interlocked.Read(ref _lastTry) >= RetryMs;
+
+    public bool WriteFailed => _failed;
 
     public AsusDevice(IAuraSyncDevice device, string name, AwayMonitor away)
     {
@@ -303,27 +315,43 @@ internal sealed class AsusDevice : ILightingDevice
     public void Apply(ReadOnlySpan<Rgb> colors)
     {
         var now = Environment.TickCount64;
-        var previous = Interlocked.Exchange(ref _lastApply, now);
-
-        if (previous != 0 && now - previous >= IdleReconnectMs && _away.WasAwaySince(previous))
-            throw LightsTaken(now - previous);
-
-        var changed = false;
         var count = Math.Min(colors.Length, _lights.Length);
+        var changed = false;
+
+        for (var i = 0; i < count && !changed; i++)
+            changed = _lastColors[i] != colors[i].ToColorRef();
+
+        var retry = !changed && NeedsColors;
+
+        // Repeats of a failed write are no sign of frames, and would hide the gap
+        if (changed || !_failed)
+        {
+            var previous = Interlocked.Exchange(ref _lastApply, now);
+
+            if (previous != 0 && now - previous >= IdleReconnectMs && _away.WasAwaySince(previous))
+                throw LightsTaken(now - previous);
+        }
+
+        if (!changed && !retry)
+            return;
+
+        // Until the write succeeds, so a failed one is made again even for the same colors
+        var all = _failed;
+        _failed = true;
+        Interlocked.Exchange(ref _lastTry, now);
 
         for (var i = 0; i < count; i++)
         {
             var color = colors[i].ToColorRef();
 
-            if (_lastColors[i] == color)
+            if (!all && _lastColors[i] == color)
                 continue;
 
-            _lights[i].Color = color;
             _lastColors[i] = color;
-            changed = true;
+            _lights[i].Color = color;
         }
 
-        if (changed)
-            _device.Apply();
+        _device.Apply();
+        _failed = false;
     }
 }

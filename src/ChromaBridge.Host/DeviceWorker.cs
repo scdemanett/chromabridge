@@ -20,6 +20,9 @@ internal sealed class DeviceWorker
     /// </summary>
     private const int HeldColorsMs = 150;
 
+    /// <summary>The shortest gap between two log lines about writes that start to fail.</summary>
+    private const long FailureLogMs = 60000;
+
     private readonly ILightingDevice _device;
     private readonly Func<ZoneMapping> _mapping;
     private readonly Func<ColorCorrection> _correction;
@@ -28,12 +31,20 @@ internal sealed class DeviceWorker
     private readonly Rgb[] _buffer;
 
     private object? _pending;
+    private int _refresh;
     private Thread? _thread;
     private long _applied;
     private long _applyTicks;
     private long _failures;
     private int _consecutiveFailures;
     private long _writeSince;
+    private long _slowestTicks;
+
+    // The run of failed writes in progress, for the log. Used by the worker's thread only
+    private long _failedInRow;
+    private long _failingSince;
+    private long _failureLoggedAt;
+    private bool _failureLogged;
 
     // Snapshot taken by the previous TakeStatus call, to turn totals into rates
     private long _lastApplied;
@@ -43,6 +54,11 @@ internal sealed class DeviceWorker
     public string Name => _device.Name;
 
     public int LightCount => _device.LightCount;
+
+    public string? Diagnostics => _device.Diagnostics;
+
+    /// <summary>The slowest write since the last call, in milliseconds.</summary>
+    public double TakeSlowestMilliseconds() => Math.Round(Interlocked.Exchange(ref _slowestTicks, 0) * 1000.0 / Stopwatch.Frequency, 1);
 
     /// <param name="mapping">How the five Chroma Link colors are laid out on this device right now.</param>
     /// <param name="deviceLost">Called once when the device stops accepting writes.</param>
@@ -68,6 +84,16 @@ internal sealed class DeviceWorker
     }
 
     /// <summary>
+    /// Applies the last frame again, with the settings as they are now. Does nothing before the
+    /// first frame, and a newer frame that is already waiting goes first.
+    /// </summary>
+    public void Refresh()
+    {
+        Interlocked.Exchange(ref _refresh, 1);
+        _signal.Set();
+    }
+
+    /// <summary>
     /// How long the write in progress has been running, or 0 when there is none. It grows
     /// without bound when a write never returns: vendor SDKs can block forever inside a call,
     /// which shows no failure and no log line.
@@ -81,8 +107,17 @@ internal sealed class DeviceWorker
         }
     }
 
-    /// <summary>Throws <see cref="DeviceLostException"/> when the device is known to be gone.</summary>
-    public void CheckConnection() => _device.CheckConnection();
+    /// <summary>
+    /// Throws <see cref="DeviceLostException"/> when the device is known to be gone, and applies
+    /// the last frame again when the device lost its colors.
+    /// </summary>
+    public void CheckConnection()
+    {
+        _device.CheckConnection();
+
+        if (_device.NeedsColors)
+            Refresh();
+    }
 
     /// <summary>Waits for the worker to finish after its stopping token was cancelled.</summary>
     public void Join()
@@ -117,11 +152,41 @@ internal sealed class DeviceWorker
         return status;
     }
 
+    /// <summary>Logs the first failure of a run, but not every run of a device that comes and goes.</summary>
+    private void LogFailure(long failures, Exception ex)
+    {
+        var now = Environment.TickCount64;
+
+        if (_failedInRow++ == 0)
+        {
+            _failingSince = now;
+            _failureLogged = _failureLoggedAt == 0 || now - _failureLoggedAt >= FailureLogMs;
+
+            if (_failureLogged)
+                _failureLoggedAt = now;
+        }
+
+        if ((_failureLogged && _failedInRow == 1) || failures % 500 == 0)
+            Log.Error($"Failed writing to \"{Name}\" ({failures} failure(s) so far)", ex);
+    }
+
+    private void LogRecovery(ChromaFrame frame)
+    {
+        // It skipped the write until its next try
+        if (_device.WriteFailed)
+            return;
+
+        if (_failureLogged)
+            Log.Info($"Writes to \"{Name}\" work again after {_failedInRow} failure(s) in {(Environment.TickCount64 - _failingSince) / 1000.0:F1} s; now {frame}");
+
+        _failedInRow = 0;
+    }
+
     private void Run(CancellationToken stoppingToken)
     {
         var handles = new[] { _signal, stoppingToken.WaitHandle };
         Span<Rgb> colors = stackalloc Rgb[ChromaFrame.ColorCount];
-        ChromaFrame frame = default;
+        ChromaFrame? last = null;
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -130,9 +195,21 @@ internal sealed class DeviceWorker
             if (stoppingToken.IsCancellationRequested)
                 break;
 
+            var again = Interlocked.Exchange(ref _refresh, 0) == 1 || woken == WaitHandle.WaitTimeout;
+
+            var isNew = false;
+
             if (Interlocked.Exchange(ref _pending, null) is ChromaFrame next)
-                frame = next;
-            else if (woken != WaitHandle.WaitTimeout)
+            {
+                isNew = last is not { } previous || next != previous;
+                last = next;
+            }
+            else if (!again)
+            {
+                continue;
+            }
+
+            if (last is not { } frame)
                 continue;
 
             Interlocked.Exchange(ref _writeSince, Environment.TickCount64);
@@ -147,11 +224,29 @@ internal sealed class DeviceWorker
 
                 ZoneMapper.Fill(_buffer, colors, _mapping());
 
+                var needed = _device.NeedsColors;
+
                 _device.Apply(_buffer);
 
-                Interlocked.Add(ref _applyTicks, Stopwatch.GetTimestamp() - started);
-                Interlocked.Increment(ref _applied);
-                _consecutiveFailures = 0;
+                var ticks = Stopwatch.GetTimestamp() - started;
+
+                Interlocked.Add(ref _applyTicks, ticks);
+
+                if (ticks > Interlocked.Read(ref _slowestTicks))
+                    Interlocked.Exchange(ref _slowestTicks, ticks);
+
+                if (_failedInRow > 0)
+                    LogRecovery(frame);
+                else if (needed && _applied > 0 && !_device.NeedsColors)
+                    Log.Info($"\"{Name}\" came back without its color; sent it again: {frame}");
+
+
+                // While writes fail, a device skips frames until its next try: no write worked
+                if (!_device.WriteFailed)
+                {
+                    Interlocked.Increment(ref _applied);
+                    _consecutiveFailures = 0;
+                }
             }
             catch (DeviceLostException ex)
             {
@@ -163,10 +258,11 @@ internal sealed class DeviceWorker
             {
                 var failures = Interlocked.Increment(ref _failures);
 
-                if (failures == 1 || failures % 500 == 0)
-                    Log.Error($"Failed writing to \"{Name}\" ({failures} failure(s) so far)", ex);
+                LogFailure(failures, ex);
 
-                if (++_consecutiveFailures == LostAfterFailures)
+                // Repeats of one color do not count: while another app has exclusive control they
+                // all fail, and a new host would fare no better
+                if (isNew && ++_consecutiveFailures == LostAfterFailures)
                 {
                     Log.Error($"\"{Name}\" stopped accepting writes; reconnecting");
                     _deviceLost();

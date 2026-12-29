@@ -1,13 +1,12 @@
 // Licensed under the MIT license. See LICENSE.txt in the project root.
 
 using System.IO.Compression;
-using System.Reflection;
 using System.Runtime.InteropServices;
 
 namespace ChromaBridge.Providers.Corsair;
 
 /// <summary>
-/// Gets Corsair's iCUE SDK client library in place and tells the runtime where it is. The
+/// Gets Corsair's iCUE SDK client library in place and loads it. The
 /// library is not part of ChromaBridge: the Full installer ships Corsair's SDK archive, the
 /// Lite installer downloads it, and either way the one DLL is unpacked from it into the
 /// administrator-only data folder. A development build finds the DLL beside itself instead.
@@ -17,25 +16,9 @@ internal static class IcueSdk
     private const string LibraryName = "iCUESDK.x64_2019.dll";
     private const string ArchiveEntry = "iCUESDK/redist/x64/" + LibraryName;
 
-    private static readonly object s_lock = new();
-    private static bool s_resolverRegistered;
-
     private static string LibraryDirectory => Path.Combine(BridgePaths.DataDirectory, "icue", Bundles.Icue.Version);
 
     private static string LibraryPath => Path.Combine(LibraryDirectory, LibraryName);
-
-    /// <summary>Makes DllImport look in the install folder first, then the unpacked copy.</summary>
-    public static void RegisterResolver()
-    {
-        lock (s_lock)
-        {
-            if (s_resolverRegistered)
-                return;
-
-            NativeLibrary.SetDllImportResolver(typeof(IcueSdk).Assembly, Resolve);
-            s_resolverRegistered = true;
-        }
-    }
 
     /// <summary>True once the library can be loaded, unpacking or downloading it if needed.</summary>
     public static bool Ensure(Action<string> report, CancellationToken cancellationToken)
@@ -74,17 +57,18 @@ internal static class IcueSdk
         }
     }
 
-    private static IntPtr Resolve(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
+    /// <summary>
+    /// Loads the library from the install folder, or else the unpacked copy. Not through
+    /// DllImport, which would keep it loaded for good: see <see cref="CorsairSdk"/>.
+    /// </summary>
+    public static IntPtr Load()
     {
-        if (!libraryName.Equals(LibraryName, StringComparison.OrdinalIgnoreCase))
-            return IntPtr.Zero;
-
         foreach (var candidate in new[] { Path.Combine(BridgePaths.InstallDirectory, LibraryName), LibraryPath })
         {
             if (File.Exists(candidate) && NativeLibrary.TryLoad(candidate, out var handle))
                 return handle;
         }
 
-        return IntPtr.Zero;
+        throw new DllNotFoundException($"{LibraryName} could not be loaded.");
     }
 }

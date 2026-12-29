@@ -21,7 +21,8 @@ public sealed class CorsairProvider : ILightingProvider
     // Held for as long as the SDK may call it
     private readonly Native.SessionStateChangedHandler _onStateChanged;
 
-    private volatile int _state = Native.StateClosed;
+    private readonly CorsairSession _session = new();
+    private readonly CorsairSdk _sdk;
     private bool _connectCalled;
     // The SDK reports "closed" while we disconnect; that is not a lost session
     private volatile bool _disconnecting;
@@ -32,7 +33,7 @@ public sealed class CorsairProvider : ILightingProvider
     public CorsairProvider()
     {
         _onStateChanged = OnSessionStateChanged;
-        IcueSdk.RegisterResolver();
+        _sdk = new CorsairSdk(_session, _onStateChanged);
     }
 
     public IReadOnlyList<ILightingDevice> Connect(Action<string> report, CancellationToken cancellationToken)
@@ -45,7 +46,7 @@ public sealed class CorsairProvider : ILightingProvider
 
         try
         {
-            var error = Native.CorsairConnect(_onStateChanged, IntPtr.Zero);
+            var error = _sdk.Connect();
 
             _connectCalled = true;
 
@@ -61,7 +62,7 @@ public sealed class CorsairProvider : ILightingProvider
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (_state == Native.StateConnected)
+            if (_session.State == Native.StateConnected)
             {
                 var devices = FindDevices();
 
@@ -73,7 +74,7 @@ public sealed class CorsairProvider : ILightingProvider
             else
             {
                 // The SDK keeps retrying by itself; this loop only reports and waits
-                report(_state == Native.StateConnectionRefused
+                report(_session.State == Native.StateConnectionRefused
                     ? "iCUE refused the connection. Turn on the SDK in iCUE's settings."
                     : "Waiting for iCUE. Is it running?");
             }
@@ -84,7 +85,7 @@ public sealed class CorsairProvider : ILightingProvider
 
             if (attempt == 1 || now - _lastAttemptLog >= 60_000)
             {
-                Log.Info($"Attempt {attempt}: no Corsair devices yet (session state {Native.DescribeState(_state)})");
+                Log.Info($"Attempt {attempt}: no Corsair devices yet (session state {Native.DescribeState(_session.State)})");
                 _lastAttemptLog = now;
             }
 
@@ -104,7 +105,7 @@ public sealed class CorsairProvider : ILightingProvider
 
         try
         {
-            Native.CorsairDisconnect();
+            _sdk.Disconnect();
             Log.Info("Disconnected from iCUE");
         }
         catch (Exception ex) when (ex is DllNotFoundException or SEHException)
@@ -122,7 +123,7 @@ public sealed class CorsairProvider : ILightingProvider
         var infos = new Native.DeviceInfo[Native.DeviceCountMax];
         var filter = new Native.DeviceFilter { DeviceTypeMask = Native.DeviceTypeAll };
 
-        var error = Native.CorsairGetDevices(ref filter, infos.Length, infos, out var count);
+        var error = _sdk.GetDevices(ref filter, infos.Length, infos, out var count);
 
         if (error != Native.Success)
         {
@@ -149,7 +150,7 @@ public sealed class CorsairProvider : ILightingProvider
             {
                 // Names identify devices in the settings, so identical models get a number
                 var name = group.Count() == 1 ? info.ModelText : $"{info.ModelText} {index++}";
-                var device = CorsairDevice.TryCreate(info, name);
+                var device = CorsairDevice.TryCreate(info, name, _session, _sdk);
 
                 if (device == null)
                     continue;
@@ -171,14 +172,16 @@ public sealed class CorsairProvider : ILightingProvider
             if (eventData == IntPtr.Zero)
                 return;
 
-            _state = Marshal.ReadInt32(eventData);
+            var state = Marshal.ReadInt32(eventData);
 
-            if (_disconnecting)
+            _session.Update(state);
+
+            if (_disconnecting || _sdk.Reloading)
                 return;
 
             // While iCUE is away the SDK alternates "connecting" and "timeout" every second,
             // for hours when the PC sleeps. Log only when reachability changes.
-            var reachability = _state switch
+            var reachability = state switch
             {
                 Native.StateConnected => "connected",
                 Native.StateConnectionRefused => "connection refused (is the SDK turned on in iCUE?)",
@@ -200,27 +203,218 @@ public sealed class CorsairProvider : ILightingProvider
     }
 }
 
+/// <summary>
+/// The connection to iCUE. The SDK reconnects by itself, but iCUE does not keep the colors of
+/// the session before, so devices compare <see cref="Number"/> to know when to write again.
+/// </summary>
+internal sealed class CorsairSession
+{
+    /// <summary>
+    /// How long a new session is left alone before unchanged colors are written again. iCUE
+    /// may only just have started and still be setting its devices up.
+    /// </summary>
+    private const long SettleMs = 2000;
+
+    private volatile int _state = Native.StateClosed;
+    private volatile int _number;
+    private long _connectedAt;
+
+    public int State => _state;
+
+    /// <summary>Goes up with every new connection; 0 before the first.</summary>
+    public int Number => _number;
+
+    public bool IsSettled => _state == Native.StateConnected && Environment.TickCount64 - Interlocked.Read(ref _connectedAt) >= SettleMs;
+
+    /// <summary>Ends the wait after a new connection that iCUE itself had no part in.</summary>
+    public void Settle() => Interlocked.Exchange(ref _connectedAt, Environment.TickCount64 - SettleMs);
+
+    /// <summary>Called on an SDK thread, one state at a time.</summary>
+    public void Update(int state)
+    {
+        if (state == Native.StateConnected && _state != Native.StateConnected)
+        {
+            Interlocked.Exchange(ref _connectedAt, Environment.TickCount64);
+            _number++;
+        }
+
+        _state = state;
+    }
+}
+
+/// <summary>
+/// The iCUE SDK library, reloaded before it wears out. SDK 4.0.84 stops at its millionth call:
+/// that call and every later one never return, also after a disconnect and a new connect, until
+/// the library is loaded afresh. At Chroma's frame rate that took about 13 hours. A reload takes
+/// some 30 ms, during which iCUE's own lighting may show.
+/// </summary>
+internal sealed class CorsairSdk(CorsairSession session, Native.SessionStateChangedHandler onStateChanged)
+{
+    /// <summary>Well short of the limit, since the SDK may count calls of its own as well.</summary>
+    internal const int ReloadAfterCalls = 500_000;
+
+    private const int ConnectTimeoutMs = 2000;
+
+    // Calls share it; a reload must have the library to itself
+    private readonly ReaderWriterLockSlim _lock = new();
+
+    private IntPtr _library;
+    private Native.Disconnect? _disconnect;
+    private Native.GetDevices? _getDevices;
+    private Native.GetLedPositions? _getLedPositions;
+    private Native.SetLedColors? _setLedColors;
+    private int _calls;
+    private volatile bool _reloading;
+
+    public int Calls => Volatile.Read(ref _calls);
+
+    /// <summary>The session closes and opens again by our own doing.</summary>
+    public bool Reloading => _reloading;
+
+    public int Connect()
+    {
+        if (_library == IntPtr.Zero)
+            _library = IcueSdk.Load();
+
+        _disconnect = Export<Native.Disconnect>("CorsairDisconnect");
+        _getDevices = Export<Native.GetDevices>("CorsairGetDevices");
+        _getLedPositions = Export<Native.GetLedPositions>("CorsairGetLedPositions");
+        _setLedColors = Export<Native.SetLedColors>("CorsairSetLedColors");
+
+        return Export<Native.Connect>("CorsairConnect")(onStateChanged, IntPtr.Zero);
+    }
+
+    // Without the lock: a call that never returns would hold it
+    public void Disconnect() => _disconnect?.Invoke();
+
+    public int GetDevices(ref Native.DeviceFilter filter, int sizeMax, Native.DeviceInfo[] devices, out int size)
+    {
+        Interlocked.Increment(ref _calls);
+        return _getDevices!(ref filter, sizeMax, devices, out size);
+    }
+
+    public int GetLedPositions(byte[] deviceId, int sizeMax, Native.LedPosition[] ledPositions, out int size)
+    {
+        Interlocked.Increment(ref _calls);
+        return _getLedPositions!(deviceId, sizeMax, ledPositions, out size);
+    }
+
+    public int SetLedColors(byte[] deviceId, int size, Native.LedColor[] ledColors)
+    {
+        _lock.EnterReadLock();
+
+        try
+        {
+            var setLedColors = _setLedColors ?? throw new DeviceLostException("The iCUE SDK is not loaded.");
+
+            Interlocked.Increment(ref _calls);
+            return setLedColors(deviceId, size, ledColors);
+        }
+        finally
+        {
+            _lock.ExitReadLock();
+        }
+    }
+
+    /// <summary>
+    /// Loads the library afresh when it has served long enough. True when it did, and the device
+    /// that asked must write its colors again.
+    /// </summary>
+    public bool ReloadIfWorn()
+    {
+        if (Volatile.Read(ref _calls) < ReloadAfterCalls || session.State != Native.StateConnected)
+            return false;
+
+        _lock.EnterWriteLock();
+
+        try
+        {
+            // Another device's thread may have been first
+            if (_calls < ReloadAfterCalls)
+                return false;
+
+            var started = Environment.TickCount64;
+            var calls = _calls;
+
+            _reloading = true;
+            _disconnect!();
+
+            // Not to be called any more if loading it afresh fails
+            _disconnect = null;
+            _getDevices = null;
+            _getLedPositions = null;
+            _setLedColors = null;
+
+            NativeLibrary.Free(_library);
+            _library = IntPtr.Zero;
+            _calls = 0;
+            session.Update(Native.StateClosed);
+
+            var error = Connect();
+
+            if (error != Native.Success)
+                throw new DeviceLostException($"CorsairConnect failed after reloading the iCUE SDK: {Native.Describe(error)}.");
+
+            if (!SpinWait.SpinUntil(() => session.State == Native.StateConnected, ConnectTimeoutMs))
+                throw new DeviceLostException("iCUE did not answer after reloading the iCUE SDK.");
+
+            session.Settle();
+            Log.Info($"Reloaded the iCUE SDK after {calls} calls, in {Environment.TickCount64 - started} ms");
+
+            return true;
+        }
+        catch (DllNotFoundException ex)
+        {
+            throw new DeviceLostException($"The iCUE SDK could not be loaded again: {ex.Message}");
+        }
+        finally
+        {
+            _reloading = false;
+            _lock.ExitWriteLock();
+        }
+    }
+
+    private T Export<T>(string name) where T : Delegate => Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(_library, name));
+}
+
 internal sealed class CorsairDevice : ILightingDevice
 {
+    private readonly CorsairSession _session;
+    private readonly CorsairSdk _sdk;
     private readonly byte[] _id;
     private readonly Native.LedColor[] _colors;
-    private bool _written;
+
+    /// <summary>The session that has the colors in <see cref="_colors"/>; 0 when none does.</summary>
+    private volatile int _writtenTo;
+
+    /// <summary>The shortest gap between two writes of the same colors, for as long as they fail.</summary>
+    private const long RetryMs = 900;
+
+    private long _lastTry;
 
     public string Name { get; }
 
     public int LightCount => _colors.Length;
 
-    private CorsairDevice(byte[] id, string name, Native.LedColor[] colors)
+    public bool NeedsColors => _writtenTo != _session.Number && _session.IsSettled && (_writtenTo != 0 || Environment.TickCount64 - Interlocked.Read(ref _lastTry) >= RetryMs);
+
+    public bool WriteFailed => _writtenTo == 0 && Interlocked.Read(ref _lastTry) != 0;
+
+    public string Diagnostics => $"{_sdk.Calls} iCUE SDK calls since it was loaded";
+
+    private CorsairDevice(byte[] id, string name, Native.LedColor[] colors, CorsairSession session, CorsairSdk sdk)
     {
+        _sdk = sdk;
+        _session = session;
         _id = id;
         Name = name;
         _colors = colors;
     }
 
-    public static CorsairDevice? TryCreate(Native.DeviceInfo info, string name)
+    public static CorsairDevice? TryCreate(Native.DeviceInfo info, string name, CorsairSession session, CorsairSdk sdk)
     {
         var positions = new Native.LedPosition[Native.DeviceLedCountMax];
-        var error = Native.CorsairGetLedPositions(info.Id, positions.Length, positions, out var count);
+        var error = sdk.GetLedPositions(info.Id, positions.Length, positions, out var count);
 
         if (error != Native.Success || count <= 0)
         {
@@ -233,12 +427,16 @@ internal sealed class CorsairDevice : ILightingDevice
         for (var i = 0; i < count; i++)
             colors[i] = new Native.LedColor { Id = positions[i].Id, A = 255 };
 
-        return new CorsairDevice(info.Id, name, colors);
+        return new CorsairDevice(info.Id, name, colors, session, sdk);
     }
 
     public void Apply(ReadOnlySpan<Rgb> colors)
     {
-        var changed = !_written;
+        // Before the session is read, since it starts a new one
+        var reloaded = _sdk.ReloadIfWorn();
+
+        var session = _session.Number;
+        var changed = reloaded || _lastTry == 0;
         var count = Math.Min(colors.Length, _colors.Length);
 
         for (var i = 0; i < count; i++)
@@ -254,16 +452,21 @@ internal sealed class CorsairDevice : ILightingDevice
             changed = true;
         }
 
-        if (!changed)
+        // The same colors go out again only once iCUE is ready for them: after a failed write,
+        // or for a new session
+        if (!changed && !NeedsColors)
             return;
 
-        var error = Native.CorsairSetLedColors(_id, _colors.Length, _colors);
+        _writtenTo = 0;
+        Interlocked.Exchange(ref _lastTry, Environment.TickCount64);
+
+        var error = _sdk.SetLedColors(_id, _colors.Length, _colors);
 
         // Throwing tells the host the device is gone, for example after iCUE restarts
         if (error != Native.Success)
             throw new InvalidOperationException($"CorsairSetLedColors failed: {Native.Describe(error)}.");
 
-        _written = true;
+        _writtenTo = session;
     }
 }
 
@@ -272,8 +475,6 @@ internal sealed class CorsairDevice : ILightingDevice
 /// </summary>
 internal static class Native
 {
-    private const string Library = "iCUESDK.x64_2019.dll";
-
     public const int StringSize = 128;
     public const int DeviceCountMax = 64;
     public const int DeviceLedCountMax = 512;
@@ -337,20 +538,20 @@ internal static class Native
         public byte A;
     }
 
-    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int CorsairConnect(SessionStateChangedHandler onStateChanged, IntPtr context);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    public delegate int Connect(SessionStateChangedHandler onStateChanged, IntPtr context);
 
-    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int CorsairDisconnect();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    public delegate int Disconnect();
 
-    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int CorsairGetDevices(ref DeviceFilter filter, int sizeMax, [In, Out] DeviceInfo[] devices, out int size);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    public delegate int GetDevices(ref DeviceFilter filter, int sizeMax, [In, Out] DeviceInfo[] devices, out int size);
 
-    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int CorsairGetLedPositions(byte[] deviceId, int sizeMax, [In, Out] LedPosition[] ledPositions, out int size);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    public delegate int GetLedPositions(byte[] deviceId, int sizeMax, [In, Out] LedPosition[] ledPositions, out int size);
 
-    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-    public static extern int CorsairSetLedColors(byte[] deviceId, int size, [In] LedColor[] ledColors);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    public delegate int SetLedColors(byte[] deviceId, int size, [In] LedColor[] ledColors);
 
     public static string Describe(int error) => error switch
     {

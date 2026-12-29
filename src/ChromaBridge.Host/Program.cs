@@ -274,6 +274,10 @@ internal static class Program
 
                     s_settingsReceived.Set();
 
+                    // A game that set one color sends no frame for the change to show on
+                    foreach (var worker in s_workers)
+                        worker.Refresh();
+
                     Log.Info($"Settings: gamma {s_correction.Gamma}, saturation {s_correction.Saturation}, brightness {s_correction.Brightness}, {message.ProviderSettings.ExcludedDevices.Count} excluded device(s)");
                 }
             }
@@ -343,7 +347,7 @@ internal static class Program
                 s_stalledSince = now;
             else if (!s_stallLogged && now - s_stalledSince >= StalledAfterMs)
             {
-                Log.Info($"No Chroma frames for {StalledAfterMs / 1000} s while Razer reports connected");
+                Log.Info($"No Chroma frames for {StalledAfterMs / 1000} s while Razer reports connected; the last was {s_lastFrame}");
                 s_stallLogged = true;
             }
         }
@@ -368,7 +372,9 @@ internal static class Program
             var devices = string.Join("; ", status.Devices.Where(d => !d.Excluded)
                 .Select(d => $"\"{d.Name}\" {d.UpdatesPerSecond} writes/s, {d.ApplyMilliseconds} ms each, {d.Failures} failed"));
 
-            Log.Verbose($"Razer {status.FramesPerSecond} frames/s, live {status.ChromaConnected}, state {status.State}; {devices}");
+            var workers = string.Join("; ", s_workers.Select(w => $"\"{w.Name}\" slowest {w.TakeSlowestMilliseconds()} ms{(w.Diagnostics is { } more ? $", {more}" : "")}"));
+
+            Log.Verbose($"Razer {status.FramesPerSecond} frames/s, live {status.ChromaConnected}, state {status.State}; {devices}; in the last minute: {workers}");
         }
     }
 
@@ -413,7 +419,7 @@ internal static class Program
 
         s_stuckHandled = true;
 
-        Log.Error($"A write to \"{stuck.Name}\" has not returned for {stuck.WriteMilliseconds / 1000} s; the vendor's software is not answering. Restarting the host.");
+        Log.Error($"A write to \"{stuck.Name}\" has not returned for {stuck.WriteMilliseconds / 1000} s; the vendor's software is not answering{(stuck.Diagnostics is { } more ? $" ({more})" : "")}. Restarting the host.");
 
         // The stuck thread may hold the SDK, so a clean shutdown is not guaranteed either
         new Thread(() =>
@@ -427,7 +433,10 @@ internal static class Program
         OnDeviceLost();
     }
 
-    /// <summary>Restarts the host when a device is gone and no frame has come along to find out.</summary>
+    /// <summary>
+    /// Restarts the host when a device is gone, and gives a device that lost its colors the last
+    /// ones again, when no frame has come along to do either.
+    /// </summary>
     private static void CheckConnections()
     {
         if (s_state != ProviderState.Running || s_stopping.IsCancellationRequested)
