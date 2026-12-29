@@ -50,6 +50,21 @@ public interface ILightingDevice
     /// so the host reconnects at once instead of counting failures.
     /// </summary>
     void Apply(ReadOnlySpan<Rgb> colors);
+
+    /// <summary>
+    /// Whether the last <see cref="Apply"/> held its colors back to limit how often it writes.
+    /// The host then applies them again if no other frame follows.
+    /// </summary>
+    bool HasHeldColors => false;
+
+    /// <summary>
+    /// Called about once a second from another thread. Throws <see cref="DeviceLostException"/>
+    /// when the device is known to be gone. <see cref="Apply"/> alone would only find out at
+    /// the next frame, which a game that sets one color may not send for a long time.
+    /// </summary>
+    void CheckConnection()
+    {
+    }
 }
 
 /// <summary>

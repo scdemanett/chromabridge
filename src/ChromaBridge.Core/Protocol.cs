@@ -50,6 +50,14 @@ public sealed class BridgeMessage
     /// <summary>With <see cref="MessageTypes.ProviderSettings"/>: whether the host writes verbose log lines.</summary>
     public bool? VerboseLogging { get; set; }
 
+    /// <summary>
+    /// The newest Chroma frame, as five COLORREF values. A host reports it with
+    /// <see cref="MessageTypes.ProviderStatus"/>, and the host that replaces it gets it back
+    /// with its first <see cref="MessageTypes.ProviderSettings"/>: Razer sends a color once,
+    /// so a new host would otherwise stay dark until the next change.
+    /// </summary>
+    public uint[]? LastFrame { get; set; }
+
     public string? Error { get; set; }
 }
 

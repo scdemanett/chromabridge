@@ -38,5 +38,13 @@ public readonly record struct ChromaFrame(Rgb Color1, Rgb Color2, Rgb Color3, Rg
         _ => throw new ArgumentOutOfRangeException(nameof(index))
     };
 
+    /// <summary>Reads what <see cref="ToColorRefs"/> wrote; null when it is not a frame.</summary>
+    public static ChromaFrame? FromColorRefs(uint[]? values) => values is { Length: ColorCount }
+        ? new ChromaFrame(Rgb.FromColorRef(values[0]), Rgb.FromColorRef(values[1]), Rgb.FromColorRef(values[2]), Rgb.FromColorRef(values[3]), Rgb.FromColorRef(values[4]))
+        : null;
+
+    /// <summary>The five colors as COLORREF values, for a message.</summary>
+    public uint[] ToColorRefs() => [Color1.ToColorRef(), Color2.ToColorRef(), Color3.ToColorRef(), Color4.ToColorRef(), Color5.ToColorRef()];
+
     public override string ToString() => $"{Color1} {Color2} {Color3} {Color4} {Color5}";
 }

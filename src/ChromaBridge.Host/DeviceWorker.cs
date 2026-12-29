@@ -14,6 +14,12 @@ internal sealed class DeviceWorker
     /// <summary>After this many failed writes in a row the device is treated as lost.</summary>
     private const int LostAfterFailures = 50;
 
+    /// <summary>
+    /// How long after the last frame a color the device held back is applied again. Several
+    /// frames long, so it adds no writes while frames keep coming.
+    /// </summary>
+    private const int HeldColorsMs = 150;
+
     private readonly ILightingDevice _device;
     private readonly Func<ZoneMapping> _mapping;
     private readonly Func<ColorCorrection> _correction;
@@ -27,7 +33,7 @@ internal sealed class DeviceWorker
     private long _applyTicks;
     private long _failures;
     private int _consecutiveFailures;
-    private long _unservedSince;
+    private long _writeSince;
 
     // Snapshot taken by the previous TakeStatus call, to turn totals into rates
     private long _lastApplied;
@@ -58,23 +64,25 @@ internal sealed class DeviceWorker
     public void Post(ChromaFrame frame)
     {
         Interlocked.Exchange(ref _pending, frame);
-        Interlocked.CompareExchange(ref _unservedSince, Environment.TickCount64, 0);
         _signal.Set();
     }
 
     /// <summary>
-    /// How long the oldest frame not yet written has been waiting, or 0 when the worker is
-    /// caught up. It grows without bound when a write never returns: vendor SDKs can block
-    /// forever inside a call, which shows no failure and no log line.
+    /// How long the write in progress has been running, or 0 when there is none. It grows
+    /// without bound when a write never returns: vendor SDKs can block forever inside a call,
+    /// which shows no failure and no log line.
     /// </summary>
-    public long UnservedMilliseconds
+    public long WriteMilliseconds
     {
         get
         {
-            var since = Interlocked.Read(ref _unservedSince);
+            var since = Interlocked.Read(ref _writeSince);
             return since == 0 ? 0 : Environment.TickCount64 - since;
         }
     }
+
+    /// <summary>Throws <see cref="DeviceLostException"/> when the device is known to be gone.</summary>
+    public void CheckConnection() => _device.CheckConnection();
 
     /// <summary>Waits for the worker to finish after its stopping token was cancelled.</summary>
     public void Join()
@@ -113,16 +121,21 @@ internal sealed class DeviceWorker
     {
         var handles = new[] { _signal, stoppingToken.WaitHandle };
         Span<Rgb> colors = stackalloc Rgb[ChromaFrame.ColorCount];
+        ChromaFrame frame = default;
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            WaitHandle.WaitAny(handles);
+            var woken = WaitHandle.WaitAny(handles, _device.HasHeldColors ? HeldColorsMs : Timeout.Infinite);
 
             if (stoppingToken.IsCancellationRequested)
                 break;
 
-            if (Interlocked.Exchange(ref _pending, null) is not ChromaFrame frame)
+            if (Interlocked.Exchange(ref _pending, null) is ChromaFrame next)
+                frame = next;
+            else if (woken != WaitHandle.WaitTimeout)
                 continue;
+
+            Interlocked.Exchange(ref _writeSince, Environment.TickCount64);
 
             try
             {
@@ -162,9 +175,8 @@ internal sealed class DeviceWorker
             }
             finally
             {
-                // The write returned, whatever its outcome; a frame posted meanwhile is
-                // picked up at once and the next Post starts the clock again
-                Interlocked.Exchange(ref _unservedSince, 0);
+                // The write returned, whatever its outcome
+                Interlocked.Exchange(ref _writeSince, 0);
             }
         }
     }

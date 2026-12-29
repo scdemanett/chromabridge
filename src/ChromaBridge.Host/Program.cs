@@ -39,6 +39,10 @@ internal static class Program
 
     private static ProviderState s_state = ProviderState.Starting;
     private static long s_framesReceived;
+
+    /// <summary>The newest <see cref="ChromaFrame"/>; until one arrives, what the host before this one last had.</summary>
+    private static volatile object? s_lastFrame;
+
     private static string s_providerId = "";
 
     private static int Main(string[] args)
@@ -91,6 +95,15 @@ internal static class Program
             foreach (var worker in s_workers)
                 worker.Start(s_stopping.Token);
 
+            // Before Razer connects, so a real frame always comes after it
+            if (s_lastFrame is ChromaFrame restored)
+            {
+                Log.Info($"Restoring the last color: {restored}");
+
+                foreach (var worker in s_workers)
+                    worker.Post(restored);
+            }
+
             chroma = new ChromaBroadcastClient();
             chroma.FrameReceived += OnFrame;
             chroma.LiveChanged += live =>
@@ -131,6 +144,9 @@ internal static class Program
         Shutdown(chroma, provider);
 
         Log.Info(s_deviceLost ? "Stopped: a device was lost" : "Stopped");
+
+        // Carries the newest frame, which no timed status may have yet, for the next host
+        Report(ProviderState.Restarting, "Reconnecting...");
 
         return s_deviceLost ? ExitDeviceLost : ExitStopped;
     }
@@ -189,6 +205,8 @@ internal static class Program
 
         if (first || !IsBlack(frame))
             Volatile.Write(ref s_lastColorStamp, Environment.TickCount64);
+
+        s_lastFrame = frame;
 
         foreach (var worker in s_workers)
             worker.Post(frame);
@@ -250,6 +268,9 @@ internal static class Program
 
                     s_settings = message.ProviderSettings;
                     s_correction = new ColorCorrection(message.ProviderSettings);
+
+                    if (ChromaFrame.FromColorRefs(message.LastFrame) is { } last)
+                        s_lastFrame ??= last;
 
                     s_settingsReceived.Set();
 
@@ -362,7 +383,7 @@ internal static class Program
         return true;
     }
 
-    /// <summary>A frame waiting this long means the write before it never returned.</summary>
+    /// <summary>A write running this long is taken to never return.</summary>
     private const long StuckWriteMs = 10000;
 
     private static int s_stuckChecks;
@@ -379,7 +400,7 @@ internal static class Program
         if (s_stuckHandled || s_state != ProviderState.Running)
             return;
 
-        var stuck = s_workers.FirstOrDefault(x => x.UnservedMilliseconds >= StuckWriteMs);
+        var stuck = s_workers.FirstOrDefault(x => x.WriteMilliseconds >= StuckWriteMs);
 
         if (stuck == null)
         {
@@ -392,7 +413,7 @@ internal static class Program
 
         s_stuckHandled = true;
 
-        Log.Error($"A write to \"{stuck.Name}\" has not returned for {stuck.UnservedMilliseconds / 1000} s; the vendor's software is not answering. Restarting the host.");
+        Log.Error($"A write to \"{stuck.Name}\" has not returned for {stuck.WriteMilliseconds / 1000} s; the vendor's software is not answering. Restarting the host.");
 
         // The stuck thread may hold the SDK, so a clean shutdown is not guaranteed either
         new Thread(() =>
@@ -406,11 +427,33 @@ internal static class Program
         OnDeviceLost();
     }
 
+    /// <summary>Restarts the host when a device is gone and no frame has come along to find out.</summary>
+    private static void CheckConnections()
+    {
+        if (s_state != ProviderState.Running || s_stopping.IsCancellationRequested)
+            return;
+
+        foreach (var worker in s_workers)
+        {
+            try
+            {
+                worker.CheckConnection();
+            }
+            catch (DeviceLostException ex)
+            {
+                Log.Info($"\"{worker.Name}\": {ex.Message} Reconnecting.");
+                OnDeviceLost();
+                return;
+            }
+        }
+    }
+
     private static void WriteStatus()
     {
         try
         {
             CheckForStuckWrites();
+            CheckConnections();
 
             var frames = Interlocked.Read(ref s_framesReceived);
             var now = Environment.TickCount64;
@@ -437,7 +480,7 @@ internal static class Program
             s_lastFrames = frames;
             s_lastFrameStamp = now;
 
-            WriteMessage(new BridgeMessage { Type = MessageTypes.ProviderStatus, ProviderStatus = status });
+            WriteMessage(new BridgeMessage { Type = MessageTypes.ProviderStatus, ProviderStatus = status, LastFrame = LastFrame });
         }
         catch (Exception ex)
         {
@@ -458,9 +501,12 @@ internal static class Program
                 DisplayName = KnownProviders.DisplayName(s_providerId),
                 State = state,
                 Message = message
-            }
+            },
+            LastFrame = LastFrame
         });
     }
+
+    private static uint[]? LastFrame => (s_lastFrame as ChromaFrame?)?.ToColorRefs();
 
     private static void WriteMessage(BridgeMessage message)
     {

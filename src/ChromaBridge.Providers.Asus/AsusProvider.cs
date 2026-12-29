@@ -24,6 +24,7 @@ public sealed class AsusProvider : ILightingProvider
 
     private IAuraSdk? _sdk;
     private volatile bool _hasControl;
+    private AwayMonitor? _away;
 
     public bool HoldsControl => _hasControl;
 
@@ -75,7 +76,11 @@ public sealed class AsusProvider : ILightingProvider
         ReleaseSdk();
     }
 
-    public void Dispose() => Disconnect();
+    public void Dispose()
+    {
+        Disconnect();
+        _away?.Dispose();
+    }
 
     private List<ILightingDevice> TryConnect(int attempt, CancellationToken cancellationToken)
     {
@@ -99,6 +104,7 @@ public sealed class AsusProvider : ILightingProvider
         Log.Info("Requested control of Aura lighting (the SDK does not report whether Armoury Crate granted it)");
 
         var devices = new List<ILightingDevice>();
+        _away ??= new AwayMonitor();
 
         foreach (var device in Enumerate(_sdk))
         {
@@ -110,7 +116,7 @@ public sealed class AsusProvider : ILightingProvider
                 continue;
             }
 
-            var asusDevice = new AsusDevice(device, name);
+            var asusDevice = new AsusDevice(device, name, _away);
 
             Log.Info($"Device \"{name}\": type 0x{ReadType(device):X8}, {asusDevice.LightCount} light(s)");
 
@@ -237,6 +243,7 @@ public sealed class AsusProvider : ILightingProvider
 internal sealed class AsusDevice : ILightingDevice
 {
     private readonly IAuraSyncDevice _device;
+    private readonly AwayMonitor _away;
     private readonly IAuraRgbLight[] _lights;
     private readonly uint?[] _lastColors;
 
@@ -244,9 +251,10 @@ internal sealed class AsusDevice : ILightingDevice
 
     public int LightCount => _lights.Length;
 
-    public AsusDevice(IAuraSyncDevice device, string name)
+    public AsusDevice(IAuraSyncDevice device, string name, AwayMonitor away)
     {
         _device = device;
+        _away = away;
         Name = name;
 
         var lights = new List<IAuraRgbLight>();
@@ -271,21 +279,34 @@ internal sealed class AsusDevice : ILightingDevice
     /// <summary>
     /// Frames stop while the PC is locked or asleep (Synapse sends nothing then), and Armoury
     /// Crate takes the lights back meanwhile. The SDK keeps accepting writes it no longer
-    /// shows, so a gap this long means control must be requested afresh.
+    /// shows, so after a gap this long control must be requested afresh. Only if the PC was
+    /// locked or asleep during it: a game that sets one color also sends nothing for minutes.
     /// </summary>
     private const long IdleReconnectMs = 30000;
 
     private long _lastApply;
 
+    /// <summary>Gets the lights back once the user returns, even if no frame follows.</summary>
+    public void CheckConnection()
+    {
+        var last = Interlocked.Read(ref _lastApply);
+        var idle = Environment.TickCount64 - last;
+
+        if (last != 0 && idle >= IdleReconnectMs && _away.IsBackSince(last))
+            throw LightsTaken(idle);
+    }
+
+    // Only a fresh connection gets control again, so the host is handed over for a restart
+    private static DeviceLostException LightsTaken(long idle) =>
+        new($"No frames for {idle / 1000} s while the PC was locked or asleep, so Armoury Crate has likely taken the lights back.");
+
     public void Apply(ReadOnlySpan<Rgb> colors)
     {
         var now = Environment.TickCount64;
-        var idle = _lastApply == 0 ? 0 : now - _lastApply;
-        _lastApply = now;
+        var previous = Interlocked.Exchange(ref _lastApply, now);
 
-        // Only a fresh connection gets control again, so hand the host over for a restart
-        if (idle >= IdleReconnectMs)
-            throw new DeviceLostException($"No frames for {idle / 1000} s, so Armoury Crate has likely taken the lights back.");
+        if (previous != 0 && now - previous >= IdleReconnectMs && _away.WasAwaySince(previous))
+            throw LightsTaken(now - previous);
 
         var changed = false;
         var count = Math.Min(colors.Length, _lights.Length);

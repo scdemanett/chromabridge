@@ -169,7 +169,9 @@ internal sealed class OpenRgbDevice(OpenRgbClient client, int index, string name
 
     public int LightCount { get; } = lightCount;
 
-    public void Apply(ReadOnlySpan<Rgb> colors)
+    public bool HasHeldColors { get; private set; }
+
+    public void CheckConnection()
     {
         // The host reconnects, which lists the controllers again
         if (client.Closed)
@@ -177,16 +179,26 @@ internal sealed class OpenRgbDevice(OpenRgbClient client, int index, string name
 
         if (client.DeviceListChanged)
             throw new DeviceLostException("OpenRGB's device list changed.");
+    }
+
+    public void Apply(ReadOnlySpan<Rgb> colors)
+    {
+        CheckConnection();
+
+        HasHeldColors = false;
 
         if (_written && colors.SequenceEqual(_last))
             return;
 
         var now = Stopwatch.GetTimestamp();
 
-        // While Razer keeps sending, the color a fade ends on is written by a later frame. If
-        // the frames stop first (the PC was locked), the light stays within a small step of it.
+        // A later frame normally writes the color a fade ends on. If the frames stop first (a
+        // game set one color, or the PC was locked), the host applies the held color again.
         if (_written && Stopwatch.GetElapsedTime(_lastWrite, now) < (IsSmallStep(colors) ? SmallStepInterval : MinWriteInterval))
+        {
+            HasHeldColors = true;
             return;
+        }
 
         colors.CopyTo(_leds);
         _leds.AsSpan(colors.Length).Fill(colors[^1]);

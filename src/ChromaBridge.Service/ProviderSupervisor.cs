@@ -26,6 +26,12 @@ internal sealed class ProviderSupervisor
     private bool _stopping;
     private bool _restartRequested;
 
+    /// <summary>The newest frame a host reported, for the host that replaces it.</summary>
+    private volatile uint[]? _lastFrame;
+
+    /// <summary>The host whose frames count. Unlike <see cref="_process"/> it stays set while that host stops.</summary>
+    private volatile Process? _frameSource;
+
     public ProviderSupervisor(string id, ProviderSettings settings)
     {
         _id = id;
@@ -63,6 +69,10 @@ internal sealed class ProviderSupervisor
             {
                 StopHost();
                 _status = CreateStatus(ProviderState.Disabled, OffMessage);
+
+                // By the time it is turned on again the color can be hours old
+                _frameSource = null;
+                _lastFrame = null;
                 return;
             }
 
@@ -159,10 +169,11 @@ internal sealed class ProviderSupervisor
         }
 
         _process = process;
+        _frameSource = process;
         _status = CreateStatus(ProviderState.Starting, "Starting...");
 
         process.BeginOutputReadLine();
-        SendSettings();
+        SendSettings(_lastFrame);
 
         Log.Info($"[{_id}] Host started (PID {process.Id})");
     }
@@ -201,6 +212,10 @@ internal sealed class ProviderSupervisor
                     // while this one still holds the vendor SDK
                     process.WaitForExit(2000);
                 }
+
+                // Its last line carries the newest frame. Bounded, because a line that arrived
+                // before the stop may be waiting for the lock held here.
+                process.WaitForExitAsync().Wait(500);
             }
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
@@ -215,11 +230,12 @@ internal sealed class ProviderSupervisor
         Log.Info($"[{_id}] Host stopped in {Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0} ms");
     }
 
-    private void SendSettings()
+    /// <param name="lastFrame">Only for a host that just started: the color to show until Razer sends one.</param>
+    private void SendSettings(uint[]? lastFrame = null)
     {
         try
         {
-            _process?.StandardInput.WriteLine(BridgeJson.Serialize(new BridgeMessage { Type = MessageTypes.ProviderSettings, ProviderSettings = _settings, VerboseLogging = Log.VerboseEnabled }));
+            _process?.StandardInput.WriteLine(BridgeJson.Serialize(new BridgeMessage { Type = MessageTypes.ProviderSettings, ProviderSettings = _settings, VerboseLogging = Log.VerboseEnabled, LastFrame = lastFrame }));
             _process?.StandardInput.Flush();
 
             Log.Verbose($"[{_id}] Sent settings to the host: enabled {_settings.Enabled}, gamma {_settings.Gamma}, saturation {_settings.Saturation}, brightness {_settings.Brightness}, {_settings.ExcludedDevices.Count} excluded, {_settings.Mappings.Count} mapped");
@@ -235,6 +251,13 @@ internal sealed class ProviderSupervisor
         var message = BridgeJson.TryParseMessage(line);
 
         if (message?.Type != MessageTypes.ProviderStatus || message.ProviderStatus == null)
+            return;
+
+        // Without the lock, which StopHost holds while it waits for this line
+        if (message.LastFrame != null && ReferenceEquals(process, _frameSource))
+            _lastFrame = message.LastFrame;
+
+        if (!ReferenceEquals(process, Volatile.Read(ref _process)))
             return;
 
         lock (_lock)
