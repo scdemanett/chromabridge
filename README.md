@@ -133,6 +133,12 @@ A development build fetches Corsair's SDK on first use, like an installed copy d
 tagging `vX.Y.Z` with a matching `<Version>` in `src\Directory.Build.props` and release notes
 in `release-notes\X.Y.Z.md`.
 
+## Support the project
+
+ChromaBridge is free and open source. If it's useful to you, you can support its development
+through [GitHub Sponsors](https://github.com/sponsors/scdemanett) or
+[Ko-fi](https://ko-fi.com/multimediality).
+
 ## Credits and license
 
 ChromaBridge began as a fork of [Chroma Control](https://github.com/ChromaControl/ChromaControl)
