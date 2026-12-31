@@ -112,9 +112,9 @@ to while reproducing a problem, then off again.
   reconnects to Aura when Chroma resumes, so ASUS lights rejoin a few seconds after the others.
 - Since Synapse sends nothing while the PC is locked, ASUS and OpenRGB devices run a slow
   spectrum cycle until you unlock. It is not in step with Razer's own devices, which run
-  theirs. If all the lights were off, they stay off. Corsair devices are not part of it: iCUE shuts other
-  apps out while the PC is locked and shows its own effect. Turn it off with **Cycle colors
-  while the PC is locked** at the bottom of the window.
+  theirs. If all the lights were off, they stay off. Corsair devices are not part of it:
+  iCUE shuts other apps out while the PC is locked and shows its own effect. Turn it off
+  with **Spectrum Cycle** at the bottom of the window.
 - Armoury Crate also takes the ASUS lights when the monitors come back on after the display
   timeout. ChromaBridge reconnects then too, so they rejoin about ten seconds later;
   with the color cycle on, also while the PC is still locked.
