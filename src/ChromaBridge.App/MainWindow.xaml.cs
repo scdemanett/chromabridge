@@ -3,6 +3,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Microsoft.Win32;
 
 namespace ChromaBridge.App;
@@ -30,6 +31,9 @@ public partial class MainWindow : Window
 
         SizeChanged += (_, args) => CardColumns = args.NewSize.Width >= TwoColumnWidth ? 2 : 1;
 
+        SourceInitialized += (_, _) => TitleBar.KeepButtonsInside(this);
+        StateChanged += (_, _) => TitleBar.KeepButtonsInside(this);
+
         // Given the whole .ico, WPF picks the title bar and Alt+Tab frames itself
         using var icon = AppIcon.Open();
 
@@ -47,6 +51,9 @@ public partial class MainWindow : Window
     {
         if (args.Category == UserPreferenceCategory.General)
             Dispatcher.BeginInvoke(ShowLockupForTheme);
+
+        // Whatever the category, and once WPF is done with the change itself
+        Dispatcher.BeginInvoke(() => TitleBar.KeepButtonsInside(this), DispatcherPriority.Background);
     }
 
     /// <summary>

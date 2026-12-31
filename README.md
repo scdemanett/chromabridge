@@ -114,7 +114,7 @@ to while reproducing a problem, then off again.
   spectrum cycle until you unlock. It is not in step with Razer's own devices, which run
   theirs. If all the lights were off, they stay off. Corsair devices are not part of it:
   iCUE shuts other apps out while the PC is locked and shows its own effect. Turn it off
-  with **Spectrum Cycle** at the bottom of the window.
+  with **Spectrum Cycle while the PC is locked** at the bottom of the window.
 - Armoury Crate also takes the ASUS lights when the monitors come back on after the display
   timeout. ChromaBridge reconnects then too, so they rejoin about ten seconds later;
   with the color cycle on, also while the PC is still locked.

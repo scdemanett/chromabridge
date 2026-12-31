@@ -138,7 +138,7 @@
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <CheckBox Grid.Row="2" Grid.ColumnSpan="2" Style="{StaticResource Switch}" IsChecked="{Binding CycleWhileLocked}" Content="Spectrum Cycle" VerticalAlignment="Center" Margin="0,8,0,0"
+                    <CheckBox Grid.Row="2" Grid.ColumnSpan="2" Style="{StaticResource Switch}" IsChecked="{Binding CycleWhileLocked}" Content="Spectrum Cycle while the PC is locked" VerticalAlignment="Center" Margin="0,8,0,0"
                               ToolTip="Runs a slow spectrum cycle on ASUS and OpenRGB devices while the PC is locked. Synapse sends no colors then, so the lights would otherwise stay on the last one until you unlock. Corsair devices show iCUE's own effect. If all the lights were off, they stay off." />
                     <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding VerboseLogging}" Content="Verbose logging" VerticalAlignment="Center" Margin="0,0,0,8"
                               ToolTip="Writes detailed lines to the logs: every request from this window, frame and write rates once a minute. Turn it on when asked to, while reproducing a problem." />
