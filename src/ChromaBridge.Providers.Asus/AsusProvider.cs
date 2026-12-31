@@ -27,7 +27,11 @@ public sealed class AsusProvider : ILightingProvider
     private AwayMonitor? _away;
     private DisplayMonitor? _display;
 
+    private volatile bool _cyclesWhileLocked;
+
     public bool HoldsControl => _hasControl;
+
+    public void Configure(ProviderSettings settings) => _cyclesWhileLocked = settings.CycleWhileLocked;
 
     public IReadOnlyList<ILightingDevice> Connect(Action<string> report, CancellationToken cancellationToken)
     {
@@ -123,7 +127,7 @@ public sealed class AsusProvider : ILightingProvider
                 continue;
             }
 
-            var asusDevice = new AsusDevice(device, name, _away, _display, controlSince);
+            var asusDevice = new AsusDevice(device, name, _away, _display, controlSince, () => _cyclesWhileLocked);
 
             Log.Info($"Device \"{name}\": type 0x{ReadType(device):X8}, {asusDevice.LightCount} light(s)");
 
@@ -251,6 +255,7 @@ internal sealed class AsusDevice : ILightingDevice
 {
     private readonly IAuraSyncDevice _device;
     private readonly AwayMonitor _away;
+    private readonly Func<bool> _cyclesWhileLocked;
     private readonly DisplayMonitor _display;
     private readonly long _controlSince;
     private readonly IAuraRgbLight[] _lights;
@@ -272,12 +277,13 @@ internal sealed class AsusDevice : ILightingDevice
 
     public bool WriteFailed => _failed;
 
-    public AsusDevice(IAuraSyncDevice device, string name, AwayMonitor away, DisplayMonitor display, long controlSince)
+    public AsusDevice(IAuraSyncDevice device, string name, AwayMonitor away, DisplayMonitor display, long controlSince, Func<bool> cyclesWhileLocked)
     {
         _device = device;
         _away = away;
         _display = display;
         _controlSince = controlSince;
+        _cyclesWhileLocked = cyclesWhileLocked;
         Name = name;
 
         var lights = new List<IAuraRgbLight>();
@@ -325,8 +331,9 @@ internal sealed class AsusDevice : ILightingDevice
         if (last != 0 && idle >= IdleReconnectMs && _away.IsBackSince(last))
             throw LightsTaken(idle);
 
-        // While locked too: the lock screen cycle needs the lights
-        if (TakenByDisplayWake() && !_display.IsOff)
+        // While locked this waits for the user, unless the lock screen cycle needs the lights:
+        // Armoury Crate may take them until then
+        if (TakenByDisplayWake() && !_display.IsOff && (!_away.IsAway || (_away.IsLocked && _cyclesWhileLocked())))
             throw new DeviceLostException("The monitors came back on, so Armoury Crate has likely taken the lights back.");
     }
 
@@ -360,7 +367,9 @@ internal sealed class AsusDevice : ILightingDevice
         {
             var previous = Interlocked.Exchange(ref _lastApply, now);
 
-            if (previous != 0 && now - previous >= IdleReconnectMs && _away.WasAwaySince(previous))
+            // The time away, not the whole gap: the lock screen cycle's first color can end
+            // minutes of a game's single color, with nothing taken
+            if (previous != 0 && now - previous >= IdleReconnectMs && _away.AwayTimeSince(previous) >= IdleReconnectMs)
                 throw LightsTaken(now - previous);
         }
 

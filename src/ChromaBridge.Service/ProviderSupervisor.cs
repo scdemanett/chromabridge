@@ -29,6 +29,9 @@ internal sealed class ProviderSupervisor
     /// <summary>The newest frame a host reported, for the host that replaces it.</summary>
     private volatile uint[]? _lastFrame;
 
+    /// <summary>The host's <see cref="BridgeMessage.LockCycleStart"/>, a long; boxed so it can be volatile.</summary>
+    private volatile object? _lockCycleStart;
+
     /// <summary>The host whose frames count. Unlike <see cref="_process"/> it stays set while that host stops.</summary>
     private volatile Process? _frameSource;
 
@@ -73,6 +76,7 @@ internal sealed class ProviderSupervisor
                 // By the time it is turned on again the color can be hours old
                 _frameSource = null;
                 _lastFrame = null;
+                _lockCycleStart = null;
                 return;
             }
 
@@ -173,7 +177,7 @@ internal sealed class ProviderSupervisor
         _status = CreateStatus(ProviderState.Starting, "Starting...");
 
         process.BeginOutputReadLine();
-        SendSettings(_lastFrame);
+        SendSettings(_lastFrame, _lockCycleStart as long?);
 
         Log.Info($"[{_id}] Host started (PID {process.Id})");
     }
@@ -231,11 +235,12 @@ internal sealed class ProviderSupervisor
     }
 
     /// <param name="lastFrame">Only for a host that just started: the color to show until Razer sends one.</param>
-    private void SendSettings(uint[]? lastFrame = null)
+    /// <param name="lockCycleStart">Likewise: where the lock screen cycle was, if it ran.</param>
+    private void SendSettings(uint[]? lastFrame = null, long? lockCycleStart = null)
     {
         try
         {
-            _process?.StandardInput.WriteLine(BridgeJson.Serialize(new BridgeMessage { Type = MessageTypes.ProviderSettings, ProviderSettings = _settings, VerboseLogging = Log.VerboseEnabled, LastFrame = lastFrame }));
+            _process?.StandardInput.WriteLine(BridgeJson.Serialize(new BridgeMessage { Type = MessageTypes.ProviderSettings, ProviderSettings = _settings, VerboseLogging = Log.VerboseEnabled, LastFrame = lastFrame, LockCycleStart = lockCycleStart }));
             _process?.StandardInput.Flush();
 
             Log.Verbose($"[{_id}] Sent settings to the host: enabled {_settings.Enabled}, gamma {_settings.Gamma}, saturation {_settings.Saturation}, brightness {_settings.Brightness}, {_settings.ExcludedDevices.Count} excluded, {_settings.Mappings.Count} mapped");
@@ -255,7 +260,12 @@ internal sealed class ProviderSupervisor
 
         // Without the lock, which StopHost holds while it waits for this line
         if (message.LastFrame != null && ReferenceEquals(process, _frameSource))
+        {
             _lastFrame = message.LastFrame;
+
+            // Also when it is null: the cycle has stopped
+            _lockCycleStart = message.LockCycleStart;
+        }
 
         if (!ReferenceEquals(process, Volatile.Read(ref _process)))
             return;

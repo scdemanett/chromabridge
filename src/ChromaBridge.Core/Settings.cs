@@ -60,6 +60,9 @@ public sealed class ProviderSettings
     /// </summary>
     public List<string> SkipVendors { get; set; } = [];
 
+    /// <summary>A copy of <see cref="BridgeSettings.CycleWhileLocked"/>. Filled in by the service, not by the user.</summary>
+    public bool CycleWhileLocked { get; set; } = true;
+
     /// <summary>How the five Chroma Link colors are laid out on each device, by device name.</summary>
     public Dictionary<string, ZoneMapping> Mappings { get; set; } = [];
 
@@ -95,6 +98,7 @@ public sealed class ProviderSettings
         ExcludedDevices = [.. ExcludedDevices],
         LightPlayStationControllers = LightPlayStationControllers,
         SkipVendors = [.. SkipVendors],
+        CycleWhileLocked = CycleWhileLocked,
         Mappings = new Dictionary<string, ZoneMapping>(Mappings)
     };
 
@@ -123,6 +127,12 @@ public sealed class BridgeSettings
 
     /// <summary>Write detailed troubleshooting lines to the log files. Off by default.</summary>
     public bool VerboseLogging { get; set; }
+
+    /// <summary>
+    /// Run a spectrum cycle while the PC is locked. Synapse sends nothing then, and the lights
+    /// would stay on the last color.
+    /// </summary>
+    public bool CycleWhileLocked { get; set; } = true;
 
     /// <summary>Settings per provider ID (lower case).</summary>
     public Dictionary<string, ProviderSettings> Providers { get; set; } = [];
@@ -163,6 +173,7 @@ public sealed class BridgeSettings
                 .GroupBy(x => x.Key.Trim(), StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(x => x.Key, x => x.First().Value, StringComparer.OrdinalIgnoreCase);
             settings.SkipVendors = [];
+            settings.CycleWhileLocked = CycleWhileLocked;
             settings.Gamma = double.IsFinite(settings.Gamma) ? Math.Clamp(settings.Gamma, 0.5, 4) : 1;
             settings.Saturation = double.IsFinite(settings.Saturation) ? Math.Clamp(settings.Saturation, 0, 2) : 1;
             settings.Brightness = double.IsFinite(settings.Brightness) ? Math.Clamp(settings.Brightness, 0, 1) : 1;
@@ -188,6 +199,7 @@ public sealed class BridgeSettings
     {
         CheckForUpdates = CheckForUpdates,
         VerboseLogging = VerboseLogging,
+        CycleWhileLocked = CycleWhileLocked,
         Providers = Providers.ToDictionary(x => x.Key, x => x.Value.Clone())
     };
 

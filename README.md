@@ -107,11 +107,17 @@ to while reproducing a problem, then off again.
   it is turned off and on again. When it is on, the player lights are lit along with the
   lightbar: OpenRGB sets them in every write, and the controller does not report its player
   number, so a game's own player indicator cannot be shown.
-- Synapse sends nothing while the PC is locked or asleep, and Armoury Crate takes the ASUS
-  lights back meanwhile. When Chroma resumes, ChromaBridge reconnects to Aura to get them
-  back, so ASUS lights rejoin a few seconds after the others.
+- Synapse sends nothing while the PC is locked or asleep, and Armoury Crate can take the ASUS
+  lights back meanwhile. After a sleep, or a lock without the color cycle below, ChromaBridge
+  reconnects to Aura when Chroma resumes, so ASUS lights rejoin a few seconds after the others.
+- Since Synapse sends nothing while the PC is locked, ASUS and OpenRGB devices run a slow
+  spectrum cycle until you unlock. It is not in step with Razer's own devices, which run
+  theirs. If all the lights were off, they stay off. Corsair devices are not part of it: iCUE shuts other
+  apps out while the PC is locked and shows its own effect. Turn it off with **Cycle colors
+  while the PC is locked** at the bottom of the window.
 - Armoury Crate also takes the ASUS lights when the monitors come back on after the display
-  timeout. ChromaBridge reconnects then too, so they rejoin about ten seconds later.
+  timeout. ChromaBridge reconnects then too, so they rejoin about ten seconds later;
+  with the color cycle on, also while the PC is still locked.
 - If one provider's lights stay dark after the PC wakes from sleep while the others
   follow Chroma, Synapse has stopped sending color for that one entry. Restart Razer
   Synapse; toggling the entry in Chroma Connect does not help. ChromaBridge itself keeps

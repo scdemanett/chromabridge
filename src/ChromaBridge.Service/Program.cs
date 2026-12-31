@@ -258,6 +258,9 @@ internal static class Program
         if (previous.VerboseLogging != next.VerboseLogging)
             changes.Add($"verbose logging {(next.VerboseLogging ? "on" : "off")}");
 
+        if (previous.CycleWhileLocked != next.CycleWhileLocked)
+            changes.Add($"color cycle while locked {(next.CycleWhileLocked ? "on" : "off")}");
+
         foreach (var (id, _) in KnownProviders.All)
         {
             var before = previous.For(id);

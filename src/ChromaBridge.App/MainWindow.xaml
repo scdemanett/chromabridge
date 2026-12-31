@@ -92,10 +92,11 @@
                     <TextBlock Text="{Binding LastCheckedText}" Style="{StaticResource Secondary}"
                                Visibility="{Binding HasLastChecked, Converter={StaticResource BoolToVisibility}}" />
                 </StackPanel>
-                <!-- Two rows sharing columns: switches on the left, buttons in one column right
+                <!-- Rows sharing columns: switches on the left, buttons in one column right
                      after the longer label, so each button stays beside its switch -->
                 <Grid Grid.Column="1" Margin="24,0,0,0" VerticalAlignment="Center" HorizontalAlignment="Right">
                     <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
@@ -103,6 +104,8 @@
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
+                    <CheckBox Grid.Row="2" Grid.ColumnSpan="2" Style="{StaticResource Switch}" IsChecked="{Binding CycleWhileLocked}" Content="Cycle colors while the PC is locked" VerticalAlignment="Center" Margin="0,8,0,0"
+                              ToolTip="Synapse sends no colors while the PC is locked, so the lights would stay on the last one. With this on, ASUS and OpenRGB devices run a slow spectrum cycle until you unlock. iCUE runs its own effect then. If all the lights were off, they stay off." />
                     <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding VerboseLogging}" Content="Verbose logging" VerticalAlignment="Center" Margin="0,0,0,8"
                               ToolTip="Writes detailed lines to the logs: every request from this window, frame and write rates once a minute. Turn it on when asked to, while reproducing a problem." />
                     <Button Grid.Column="1" Content="Open logs" Command="{Binding OpenLogsCommand}" Padding="14,5" VerticalAlignment="Center" HorizontalAlignment="Stretch" Margin="16,0,0,8"

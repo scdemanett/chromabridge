@@ -438,6 +438,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly UserPreferences _preferences = UserPreferences.Load();
     private bool _checkForUpdates = true;
     private bool _verboseLogging;
+    private bool _cycleWhileLocked = true;
     private bool _updateAvailable;
     private bool _updateBusy;
     private bool _pendingCheck;
@@ -523,6 +524,17 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         set
         {
             if (Set(ref _verboseLogging, value))
+                OnSettingsEdited();
+        }
+    }
+
+    /// <summary>Run a spectrum cycle while the PC is locked and Synapse sends nothing.</summary>
+    public bool CycleWhileLocked
+    {
+        get => _cycleWhileLocked;
+        set
+        {
+            if (Set(ref _cycleWhileLocked, value))
                 OnSettingsEdited();
         }
     }
@@ -734,6 +746,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                     _verboseLogging = settings.VerboseLogging;
                     Raise(nameof(VerboseLogging));
 
+                    _cycleWhileLocked = settings.CycleWhileLocked;
+                    Raise(nameof(CycleWhileLocked));
+
                     _settingsLoaded = true;
                 }
             }
@@ -848,7 +863,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private BridgeSettings CollectSettings()
     {
-        var settings = new BridgeSettings { CheckForUpdates = CheckForUpdates, VerboseLogging = VerboseLogging };
+        var settings = new BridgeSettings { CheckForUpdates = CheckForUpdates, VerboseLogging = VerboseLogging, CycleWhileLocked = CycleWhileLocked };
 
         foreach (var provider in Providers)
             settings.Providers[provider.Id] = provider.ToSettings();

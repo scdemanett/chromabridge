@@ -11,7 +11,8 @@ public interface ILightingProvider : IDisposable
     /// <summary>One of <see cref="KnownProviders"/>.</summary>
 
     /// <summary>
-    /// Gives the provider its settings before <see cref="Connect"/>. Most providers need none.
+    /// Gives the provider its settings before <see cref="Connect"/>, and again, from another
+    /// thread, when they change. Most providers need none.
     /// </summary>
     void Configure(ProviderSettings settings)
     {

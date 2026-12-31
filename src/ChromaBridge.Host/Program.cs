@@ -29,6 +29,9 @@ internal static class Program
     private static readonly ManualResetEventSlim s_settingsReceived = new(false);
 
     private static volatile ProviderSettings s_settings = new();
+
+    /// <summary>So the provider never ends up with older settings than <see cref="s_settings"/>.</summary>
+    private static readonly object s_configureLock = new();
     private static volatile ColorCorrection s_correction = ColorCorrection.Identity;
     private static volatile DeviceWorker[] s_workers = [];
     private static volatile List<DeviceStatus> s_excludedDevices = [];
@@ -45,6 +48,9 @@ internal static class Program
 
     /// <summary>Null for a provider that cannot light its devices while the PC is locked.</summary>
     private static volatile LockScreenCycle? s_lockScreen;
+
+    /// <summary>Where the host before this one was in the cycle, if it ran.</summary>
+    private static long? s_lockCycleStart;
 
     private static string s_providerId = "";
 
@@ -81,16 +87,18 @@ internal static class Program
             s_settingsReceived.Wait(TimeSpan.FromSeconds(5), s_stopping.Token);
         }
 
+        // iCUE turns the SDK away while the PC is locked and runs its own effect
+        using var away = s_providerId == KnownProviders.Corsair ? null : new AwayMonitor();
         using var statusTimer = new Timer(_ => WriteStatus(), null, 0, 1000);
 
         ChromaBroadcastClient? chroma = null;
-        AwayMonitor? away = null;
 
         try
         {
             s_state = ProviderState.WaitingForDevices;
 
-            provider.Configure(s_settings);
+            lock (s_configureLock)
+                provider.Configure(s_settings);
 
             var devices = provider.Connect(message => s_message = message, s_stopping.Token);
 
@@ -99,8 +107,9 @@ internal static class Program
             foreach (var worker in s_workers)
                 worker.Start(s_stopping.Token);
 
-            // Before Razer connects, so a real frame always comes after it
-            if (s_lastFrame is ChromaFrame restored)
+            // Before Razer connects, so a real frame always comes after it. Not while the lock
+            // screen cycle is about to carry on: the old color would flash up in between
+            if (s_lastFrame is ChromaFrame restored && !(s_lockCycleStart != null && away is { IsLocked: true }))
             {
                 Log.Info($"Restoring the last color: {restored}");
 
@@ -108,12 +117,8 @@ internal static class Program
                     worker.Post(restored);
             }
 
-            // iCUE turns the SDK away while the PC is locked and runs its own effect
-            if (s_providerId != KnownProviders.Corsair)
-            {
-                away = new AwayMonitor();
-                s_lockScreen = new LockScreenCycle(() => away.IsAway, PostToWorkers, s_lastFrame as ChromaFrame?);
-            }
+            if (away != null)
+                s_lockScreen = new LockScreenCycle(() => away.IsLocked && s_settings.CycleWhileLocked, PostToWorkers, s_lastFrame as ChromaFrame?, s_lockCycleStart);
 
             chroma = new ChromaBroadcastClient();
             chroma.FrameReceived += OnFrame;
@@ -286,11 +291,20 @@ internal static class Program
                     if (message.VerboseLogging is bool verbose)
                         Log.VerboseEnabled = verbose;
 
-                    s_settings = message.ProviderSettings;
+                    lock (s_configureLock)
+                    {
+                        s_settings = message.ProviderSettings;
+                        s_provider?.Configure(message.ProviderSettings);
+                    }
+
                     s_correction = new ColorCorrection(message.ProviderSettings);
 
                     if (ChromaFrame.FromColorRefs(message.LastFrame) is { } last)
                         s_lastFrame ??= last;
+
+                    // Read once, after the signal below
+                    if (!s_settingsReceived.IsSet)
+                        s_lockCycleStart = message.LockCycleStart;
 
                     s_settingsReceived.Set();
 
@@ -509,7 +523,7 @@ internal static class Program
             s_lastFrames = frames;
             s_lastFrameStamp = now;
 
-            WriteMessage(new BridgeMessage { Type = MessageTypes.ProviderStatus, ProviderStatus = status, LastFrame = LastFrame });
+            WriteMessage(new BridgeMessage { Type = MessageTypes.ProviderStatus, ProviderStatus = status, LastFrame = LastFrame, LockCycleStart = LockCycleStart });
         }
         catch (Exception ex)
         {
@@ -518,6 +532,9 @@ internal static class Program
     }
 
     private static void Fault(string message) => Report(ProviderState.Faulted, message);
+
+    // Until this host has its own, the one it was given, for another host after it
+    private static long? LockCycleStart => s_lockScreen is { } lockScreen ? lockScreen.CycleStart : s_lockCycleStart;
 
     private static void Report(ProviderState state, string message)
     {
@@ -531,7 +548,8 @@ internal static class Program
                 State = state,
                 Message = message
             },
-            LastFrame = LastFrame
+            LastFrame = LastFrame,
+            LockCycleStart = LockCycleStart
         });
     }
 

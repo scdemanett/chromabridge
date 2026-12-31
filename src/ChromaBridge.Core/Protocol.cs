@@ -58,6 +58,13 @@ public sealed class BridgeMessage
     /// </summary>
     public uint[]? LastFrame { get; set; }
 
+    /// <summary>
+    /// While the lock screen cycle runs: the <see cref="Environment.TickCount64"/> at which it
+    /// was at its first color. Travels like <see cref="LastFrame"/>, so a host that starts while
+    /// the PC is locked carries on where the one before it was.
+    /// </summary>
+    public long? LockCycleStart { get; set; }
+
     public string? Error { get; set; }
 }
 
