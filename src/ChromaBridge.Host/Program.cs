@@ -43,6 +43,9 @@ internal static class Program
     /// <summary>The newest <see cref="ChromaFrame"/>; until one arrives, what the host before this one last had.</summary>
     private static volatile object? s_lastFrame;
 
+    /// <summary>Null for a provider that cannot light its devices while the PC is locked.</summary>
+    private static volatile LockScreenCycle? s_lockScreen;
+
     private static string s_providerId = "";
 
     private static int Main(string[] args)
@@ -81,6 +84,7 @@ internal static class Program
         using var statusTimer = new Timer(_ => WriteStatus(), null, 0, 1000);
 
         ChromaBroadcastClient? chroma = null;
+        AwayMonitor? away = null;
 
         try
         {
@@ -102,6 +106,13 @@ internal static class Program
 
                 foreach (var worker in s_workers)
                     worker.Post(restored);
+            }
+
+            // iCUE turns the SDK away while the PC is locked and runs its own effect
+            if (s_providerId != KnownProviders.Corsair)
+            {
+                away = new AwayMonitor();
+                s_lockScreen = new LockScreenCycle(() => away.IsAway, PostToWorkers, s_lastFrame as ChromaFrame?);
             }
 
             chroma = new ChromaBroadcastClient();
@@ -208,6 +219,14 @@ internal static class Program
 
         s_lastFrame = frame;
 
+        if (s_lockScreen is { } lockScreen)
+            lockScreen.OnRazerFrame(frame);
+        else
+            PostToWorkers(frame);
+    }
+
+    private static void PostToWorkers(ChromaFrame frame)
+    {
         foreach (var worker in s_workers)
             worker.Post(frame);
     }
@@ -221,6 +240,7 @@ internal static class Program
     private static void Shutdown(ChromaBroadcastClient? chroma, ILightingProvider provider)
     {
         chroma?.Dispose();
+        s_lockScreen?.Dispose();
 
         // Wait so no worker is mid-write when control is released
         s_stopping.Cancel();

@@ -325,8 +325,8 @@ internal sealed class AsusDevice : ILightingDevice
         if (last != 0 && idle >= IdleReconnectMs && _away.IsBackSince(last))
             throw LightsTaken(idle);
 
-        // While locked this waits for the user: Armoury Crate may take the lights until then
-        if (TakenByDisplayWake() && !_display.IsOff && !_away.IsAway)
+        // While locked too: the lock screen cycle needs the lights
+        if (TakenByDisplayWake() && !_display.IsOff)
             throw new DeviceLostException("The monitors came back on, so Armoury Crate has likely taken the lights back.");
     }
 
