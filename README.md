@@ -30,7 +30,7 @@ It is an early release. Expect rough edges.
 
 ## Install
 
-Each release on [Releases](https://github.com/scdemanett/chromabridge/releases) comes as two
+Each release on [Releases](https://github.com/multimediality/chromabridge/releases) comes as two
 installers. Both are signed, and both install the same ChromaBridge:
 
 | Installer | What it holds | Pick it when |

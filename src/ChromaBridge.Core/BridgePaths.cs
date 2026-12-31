@@ -13,7 +13,18 @@ public static class BridgePaths
     /// The GitHub repository ("owner/name") whose releases the updater installs. Installed
     /// copies keep asking this address, so do not change it without leaving a redirect.
     /// </summary>
-    public const string UpdateRepository = "scdemanett/chromabridge";
+    public const string UpdateRepository = "multimediality/chromabridge";
+
+    /// <summary>
+    /// Where the repository was up to 0.1.19. GitHub names the installers after the address the
+    /// repository has at that moment, so both are accepted.
+    /// </summary>
+    private const string FormerUpdateRepository = "scdemanett/chromabridge";
+
+    /// <summary>Whether a download address belongs to this project's own releases.</summary>
+    public static bool IsReleaseDownload(string url) =>
+        url.StartsWith($"https://github.com/{UpdateRepository}/releases/download/", StringComparison.OrdinalIgnoreCase)
+        || url.StartsWith($"https://github.com/{FormerUpdateRepository}/releases/download/", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The named pipe the tray app uses to talk to the service.</summary>
     public const string ControlPipeName = "ChromaBridge.Control";
