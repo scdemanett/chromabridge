@@ -25,6 +25,7 @@ public sealed class AsusProvider : ILightingProvider
     private IAuraSdk? _sdk;
     private volatile bool _hasControl;
     private AwayMonitor? _away;
+    private DisplayMonitor? _display;
 
     public bool HoldsControl => _hasControl;
 
@@ -80,10 +81,14 @@ public sealed class AsusProvider : ILightingProvider
     {
         Disconnect();
         _away?.Dispose();
+        _display?.Dispose();
     }
 
     private List<ILightingDevice> TryConnect(int attempt, CancellationToken cancellationToken)
     {
+        // Before the seconds of enumerating, so a wake just before control is taken is seen too
+        _display ??= new DisplayMonitor();
+
         _sdk = AuraSdk.Create();
 
         var found = Enumerate(_sdk);
@@ -101,6 +106,8 @@ public sealed class AsusProvider : ILightingProvider
         _hasControl = true;
         _sdk.SwitchMode();
 
+        var controlSince = Environment.TickCount64;
+
         Log.Info("Requested control of Aura lighting (the SDK does not report whether Armoury Crate granted it)");
 
         var devices = new List<ILightingDevice>();
@@ -116,7 +123,7 @@ public sealed class AsusProvider : ILightingProvider
                 continue;
             }
 
-            var asusDevice = new AsusDevice(device, name, _away);
+            var asusDevice = new AsusDevice(device, name, _away, _display, controlSince);
 
             Log.Info($"Device \"{name}\": type 0x{ReadType(device):X8}, {asusDevice.LightCount} light(s)");
 
@@ -244,6 +251,8 @@ internal sealed class AsusDevice : ILightingDevice
 {
     private readonly IAuraSyncDevice _device;
     private readonly AwayMonitor _away;
+    private readonly DisplayMonitor _display;
+    private readonly long _controlSince;
     private readonly IAuraRgbLight[] _lights;
     private readonly uint?[] _lastColors;
 
@@ -263,10 +272,12 @@ internal sealed class AsusDevice : ILightingDevice
 
     public bool WriteFailed => _failed;
 
-    public AsusDevice(IAuraSyncDevice device, string name, AwayMonitor away)
+    public AsusDevice(IAuraSyncDevice device, string name, AwayMonitor away, DisplayMonitor display, long controlSince)
     {
         _device = device;
         _away = away;
+        _display = display;
+        _controlSince = controlSince;
         Name = name;
 
         var lights = new List<IAuraRgbLight>();
@@ -298,6 +309,13 @@ internal sealed class AsusDevice : ILightingDevice
 
     private long _lastApply;
 
+    /// <summary>
+    /// Armoury Crate also takes the lights when the monitors come back on after the display
+    /// timeout, with the PC unlocked and frames arriving all along. It does so within a
+    /// second of the wake; reconnecting before that would lose the lights again.
+    /// </summary>
+    private const long DisplayWakeSettleMs = 3000;
+
     /// <summary>Gets the lights back once the user returns, even if no frame follows.</summary>
     public void CheckConnection()
     {
@@ -306,6 +324,20 @@ internal sealed class AsusDevice : ILightingDevice
 
         if (last != 0 && idle >= IdleReconnectMs && _away.IsBackSince(last))
             throw LightsTaken(idle);
+
+        // While locked this waits for the user: Armoury Crate may take the lights until then
+        if (TakenByDisplayWake() && !_display.IsOff && !_away.IsAway)
+            throw new DeviceLostException("The monitors came back on, so Armoury Crate has likely taken the lights back.");
+    }
+
+    private bool TakenByDisplayWake()
+    {
+        var wake = _display.LastWake;
+
+        // A wake just before control was taken counts: the lights may have been taken after it
+        return wake != 0
+            && wake > _controlSince - DisplayWakeSettleMs
+            && Environment.TickCount64 - wake >= DisplayWakeSettleMs;
     }
 
     // Only a fresh connection gets control again, so the host is handed over for a restart

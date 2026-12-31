@@ -110,6 +110,8 @@ to while reproducing a problem, then off again.
 - Synapse sends nothing while the PC is locked or asleep, and Armoury Crate takes the ASUS
   lights back meanwhile. When Chroma resumes, ChromaBridge reconnects to Aura to get them
   back, so ASUS lights rejoin a few seconds after the others.
+- Armoury Crate also takes the ASUS lights when the monitors come back on after the display
+  timeout. ChromaBridge reconnects then too, so they rejoin about ten seconds later.
 - If one provider's lights stay dark after the PC wakes from sleep while the others
   follow Chroma, Synapse has stopped sending color for that one entry. Restart Razer
   Synapse; toggling the entry in Chroma Connect does not help. ChromaBridge itself keeps

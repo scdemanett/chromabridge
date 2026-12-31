@@ -33,6 +33,9 @@ public sealed class AwayMonitor : IDisposable
         _timer = new Timer(_ => Check(), null, 0, PollMs);
     }
 
+    /// <summary>Whether the PC is locked or on another user, as of the last check.</summary>
+    public bool IsAway => _awayNow;
+
     /// <summary>Whether the PC was locked or asleep at any point since <paramref name="tick"/>.</summary>
     /// <param name="tick">A value of <see cref="Environment.TickCount64"/>.</param>
     public bool WasAwaySince(long tick)
